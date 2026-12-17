@@ -1,5 +1,18 @@
 # syntax=docker/dockerfile:1.29
 
+# Build stage for the web UI
+FROM node:22-alpine AS frontend-builder
+
+WORKDIR /app/web
+
+COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
+
+# Pin pnpm: `pnpm@latest` changes build-script behavior between majors.
+RUN npm install -g pnpm@11.5.1 && pnpm install --frozen-lockfile
+
+COPY web/ .
+RUN pnpm run build
+
 # Build stage
 FROM golang:1.27-alpine AS builder
 
@@ -23,6 +36,7 @@ FROM gcr.io/distroless/static:nonroot
 
 WORKDIR /
 COPY --from=builder /app/miele2mqtt /miele2mqtt
+COPY --from=frontend-builder /app/web/dist /web/dist
 USER nonroot:nonroot
 
 ENTRYPOINT ["/miele2mqtt", "/var/lib/miele-to-mqtt-gw/config.json"]

@@ -1,0 +1,77 @@
+@import "tailwindcss";
+/* Home OS v2, the look of every service in the house: tokens (light, dark,
+   Wall Display), Geist, the base styles, the shared components (top-bar, seg,
+   btn, pill, field, card/card-h/card-b, ico, dot, meter, sec-title, …) and the
+   Wall Display embed mode all come from @mqtt-home/ui (README in
+   github.com/mqtt-home/home-ui). Dark mode follows the system (the prepaint
+   script from homeUi() in vite.config.ts); there is no toggle. Only this
+   service's own styles go below, on the package's tokens. */
+@import "@mqtt-home/ui/tailwind.css";
+
+@layer components {
+  /* header title and status line, next to the .ico chip and the DE/EN switch */
+  .app-tt { font-weight: 620; font-size: 16px; letter-spacing: -.01em; line-height: 1.25; }
+  .app-st { font-size: 12px; color: var(--ink-3); display: flex; align-items: center; gap: 6px; min-width: 0; }
+
+  /* state label: <span class="chip ok|warn|alert|info"> */
+  .chip {
+    --c: var(--idle);
+    display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 9px; border-radius: 999px;
+    font-size: 12px; font-weight: 550; white-space: nowrap;
+    color: color-mix(in oklab, var(--c) 85%, var(--ink)); background: color-mix(in oklab, var(--c) 11%, transparent);
+  }
+  .chip svg { width: 13px; height: 13px; }
+  .chip.ok { --c: var(--ok); } .chip.warn { --c: var(--warn); } .chip.alert { --c: var(--alert); } .chip.info { --c: var(--info); }
+
+  /* key figures: <div class="stats"><div class="stat"><div class="k|v|s"> */
+  .stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+  .stat {
+    padding: 12px 14px; border-radius: 14px; min-width: 0;
+    background: var(--surface-gradient); border: 1px solid var(--line); box-shadow: var(--elevation-1), var(--highlight);
+  }
+  .stat .k { font-size: 12px; color: var(--ink-3); display: flex; align-items: center; gap: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .stat .k svg { width: 14px; height: 14px; flex-shrink: 0; }
+  .stat .v { font-size: 26px; font-weight: 620; letter-spacing: -.03em; line-height: 1.15; margin-top: 4px; font-variant-numeric: tabular-nums; }
+  .stat .v small { font-size: 13px; font-weight: 500; color: var(--ink-3); letter-spacing: 0; margin-left: 3px; }
+  .stat .s { font-size: 11.5px; color: var(--ink-3); margin-top: 2px; }
+  .stat.alert .v { color: var(--alert); } .stat.warn .v { color: var(--warn); }
+
+  @media (max-width: 720px) {
+    .stats { grid-template-columns: 1fr 1fr; }
+  }
+}
+
+/* Wall Display embed mode for this service's own components (the generic part
+   is in @mqtt-home/ui): anything that paints a background or a shadow gets the
+   panel's frosted surface and hairline stroke instead. */
+:root[data-embed="wall-display"] .stat {
+  background: var(--wd-surface-raised); border-color: var(--wd-stroke); box-shadow: none;
+  backdrop-filter: var(--wd-surface-filter); -webkit-backdrop-filter: var(--wd-surface-filter);
+}
+
+@layer components {
+  /* appliance card: the big remaining time next to its facts */
+  .run { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .run .big { font-size: 40px; font-weight: 640; letter-spacing: -.035em; line-height: 1; font-variant-numeric: tabular-nums; }
+  .run .big small { font-size: 15px; font-weight: 500; color: var(--ink-3); letter-spacing: 0; margin: 0 6px 0 2px; }
+  .run .lbl { font-size: 12px; color: var(--ink-3); margin-bottom: 6px; }
+  .run .end { text-align: right; font-size: 13px; color: var(--ink-3); }
+  .run .end b { display: block; font-size: 20px; font-weight: 620; color: var(--ink); letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+
+  /* label/value pairs under the progress bar */
+  .facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 12px 16px; }
+  .fact .k { font-size: 12px; color: var(--ink-3); display: flex; align-items: center; gap: 6px; }
+  .fact .k svg { width: 14px; height: 14px; flex-shrink: 0; }
+  .fact .v { font-size: 14.5px; font-weight: 560; margin-top: 2px; overflow-wrap: anywhere; }
+
+  /* one-line notice inside a card: <div class="note warn|alert"> */
+  .note {
+    --c: var(--info);
+    display: flex; align-items: center; gap: 8px; padding: 9px 12px; border-radius: 12px; font-size: 13.5px;
+    color: color-mix(in oklab, var(--c) 80%, var(--ink)); background: color-mix(in oklab, var(--c) 10%, transparent);
+  }
+  .note svg { width: 16px; height: 16px; flex-shrink: 0; }
+  .note.warn { --c: var(--warn); } .note.alert { --c: var(--alert); }
+
+  .dev-sub { font-size: 12px; color: var(--ink-3); font-weight: 400; }
+}

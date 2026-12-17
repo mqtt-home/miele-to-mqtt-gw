@@ -7,6 +7,8 @@ WORKDIR /
 
 # Copy the pre-built binary from GoReleaser
 COPY miele2mqtt /miele2mqtt
+# The web UI (only served when "web" is enabled in the config)
+COPY web/dist /web/dist
 
 # Use non-root user (distroless already provides this)
 USER nonroot:nonroot

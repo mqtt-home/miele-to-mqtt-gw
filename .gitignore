@@ -29,3 +29,11 @@ app/coverage.out
 app/coverage.html
 *.test
 *.prof
+# Web UI
+app/web/dist/
+app/web/node_modules/
+app/web/tsconfig.tsbuildinfo
+app/web/tsconfig.node.tsbuildinfo
+# emitted by `tsc -b` via the tsconfig.node.json project reference
+app/web/vite.config.d.ts
+app/web/vite.config.js

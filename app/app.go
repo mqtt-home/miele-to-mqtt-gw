@@ -12,6 +12,7 @@ import (
 	"github.com/mqtt-home/miele-to-mqtt-gw/miele/login"
 	"github.com/mqtt-home/miele-to-mqtt-gw/miele/sse"
 	"github.com/mqtt-home/miele-to-mqtt-gw/miele/transform"
+	"github.com/mqtt-home/miele-to-mqtt-gw/web"
 	"github.com/philipparndt/go-logger"
 	"github.com/philipparndt/mqtt-gateway/mqtt"
 )
@@ -30,22 +31,42 @@ type app struct {
 	stopPolling   chan struct{}
 	refreshDone   chan struct{}
 	pollingDone   chan struct{}
+
+	// web is nil unless the web UI is enabled in the config.
+	web *web.Server
 }
 
 func newApp(cfg config.Config, mgr *login.Manager) *app {
-	return &app{
-		cfg:    cfg,
-		mgr:    mgr,
-		api:    api.NewClient(),
-		pub:    bridge.New(cfg),
+	a := &app{
+		cfg: cfg,
+		mgr: mgr,
+		api: api.NewClient(),
+		pub: bridge.New(cfg),
+	}
+	if cfg.Web != nil && cfg.Web.Enabled {
+		a.web = web.New(cfg)
+	}
+	return a
+}
+
+// setCloud reports the state of the Miele cloud connection to MQTT and, when
+// it is enabled, to the web UI.
+func (a *app) setCloud(state string) {
+	a.pub.PublishMieleState(state)
+	if a.web != nil {
+		a.web.SetCloud(state)
 	}
 }
 
 // start launches SSE (when configured), the polling loop, and the periodic
 // token-refresh check. It does NOT block.
 func (a *app) start(ctx context.Context) {
+	if a.web != nil {
+		a.web.Start(a.cfg.Web.Port)
+	}
+
 	metrics.SetSSEConnection("unknown")
-	a.pub.PublishMieleState("unknown")
+	a.setCloud("unknown")
 	a.mgr.SetOnRefresh(metrics.RecordTokenRefresh)
 
 	if a.cfg.Miele.Mode == "sse" {
@@ -61,13 +82,13 @@ func (a *app) start(ctx context.Context) {
 				switch s {
 				case "connected":
 					metrics.SetSSEConnection("connected")
-					a.pub.PublishMieleState("connected")
+					a.setCloud("connected")
 				case "disconnected":
 					metrics.SetSSEConnection("disconnected")
-					a.pub.PublishMieleState("disconnected")
+					a.setCloud("disconnected")
 				case "degraded":
 					metrics.SetSSEConnection("degraded")
-					a.pub.PublishMieleState("degraded")
+					a.setCloud("degraded")
 				}
 			},
 			BaseReconnectDelay: backoff.BaseDelayDuration(),
@@ -89,6 +110,9 @@ func (a *app) onDevices(devs []api.Device) {
 		small := transform.Build(d, now)
 		metrics.RecordDevice(d.ID, small)
 		a.pub.PublishDevice(d.ID, small, []byte(d.Data))
+		if a.web != nil {
+			a.web.UpdateDevice(d.ID, small, []byte(d.Data))
+		}
 	}
 }
 

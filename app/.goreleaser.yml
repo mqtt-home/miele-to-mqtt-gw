@@ -4,6 +4,7 @@ version: 2
 before:
   hooks:
     - go mod tidy
+    - sh -c "cd web && npm install -g pnpm@11.5.1 && pnpm install --frozen-lockfile && pnpm run build"
 
 builds:
   - id: miele2mqtt
@@ -32,6 +33,8 @@ dockers:
     goarch: amd64
     build_flag_templates:
       - "--platform=linux/amd64"
+    extra_files:
+      - web/dist/
     skip_push: false
 
   - image_templates:
@@ -42,6 +45,8 @@ dockers:
     goarch: arm64
     build_flag_templates:
       - "--platform=linux/arm64"
+    extra_files:
+      - web/dist/
     skip_push: false
 
   - image_templates:
@@ -53,6 +58,8 @@ dockers:
     goarm: "6"
     build_flag_templates:
       - "--platform=linux/arm/v6"
+    extra_files:
+      - web/dist/
     skip_push: false
 
   - image_templates:
@@ -64,6 +71,8 @@ dockers:
     goarm: "7"
     build_flag_templates:
       - "--platform=linux/arm/v7"
+    extra_files:
+      - web/dist/
     skip_push: false
 
 docker_manifests:

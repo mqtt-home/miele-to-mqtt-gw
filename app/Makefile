@@ -12,6 +12,11 @@ CONFIG_DIR = $(PWD)/../production/config
 BINARY_NAME = miele2mqtt
 DOCKER_IMAGE_NAME = pharndt/mielemqtt:latest
 
+.PHONY: build-frontend
+build-frontend:
+	@echo "Building the web UI..."
+	@cd web && pnpm install && pnpm run build
+
 .PHONY: build
 build:
 	@echo "Building the backend..."

@@ -236,6 +236,37 @@ every discovery topic it announced during the run, so HA removes the device
 from its registry. A hard crash (kill -9, OOM, panic) leaves the retained
 payloads in the broker; the next bridge start re-asserts them.
 
+# Web UI
+
+The bridge can serve a small status page: one card per appliance (state,
+programme, phase, remaining time, signals) and the state of the connection to
+the Miele cloud, updated live. It is read-only, and it is **off unless you turn
+it on** - without a `web` section nothing listens, as in earlier versions.
+
+```json
+{
+  "web": {
+    "enabled": true,
+    "port": 8080
+  }
+}
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `false` | Start the web server |
+| `port` | `8080` | Port to listen on |
+| `dir` | `./web/dist/` | Where the built page lives; the Docker images carry it at `/web/dist` |
+
+With Docker, publish the port (`-p 8080:8080`). The page is German or English,
+following the browser's language, with a switch in the top bar. The names of
+the appliances come from `names` in the config (device ID to name), then from
+the name given in the Miele app, then from the appliance type.
+
+Endpoints: `/api/status` (JSON snapshot), `/api/events` (the same as
+Server-Sent Events), `/api/health`. There is no authentication: expose the port
+only inside your own network.
+
 # run
 
 Obtain your API credentials from https://www.miele.com/developer/

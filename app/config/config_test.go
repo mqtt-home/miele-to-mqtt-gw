@@ -472,3 +472,20 @@ func TestPersistToken_NoOpWhenPersistDisabled(t *testing.T) {
 		t.Errorf("token should not have been persisted, file = %s", string(out))
 	}
 }
+
+// A config from before the web UI existed must not start a web server.
+func TestWebIsOffWithoutAWebSection(t *testing.T) {
+	c := Config{}
+	ApplyDefaults(&c)
+	if c.Web != nil {
+		t.Errorf("web must stay unset, got %+v", c.Web)
+	}
+}
+
+func TestWebPortDefaultsTo8080(t *testing.T) {
+	c := Config{Web: &WebConfig{Enabled: true}}
+	ApplyDefaults(&c)
+	if c.Web.Port != 8080 {
+		t.Errorf("port %d, want 8080", c.Web.Port)
+	}
+}

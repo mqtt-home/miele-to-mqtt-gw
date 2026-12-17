@@ -103,9 +103,21 @@ func (c *SSEBackoffConfig) MaxDelayDuration() time.Duration {
 	return d
 }
 
+// WebConfig turns on the web UI. Without a "web" section there is no web
+// server at all, as in every version before it existed.
+type WebConfig struct {
+	Enabled bool `json:"enabled"`
+	// Port defaults to 8080.
+	Port int `json:"port,omitempty"`
+	// Dir is where the built page lives, by default ./web/dist/ (relative to
+	// the working directory, / in the Docker image).
+	Dir string `json:"dir,omitempty"`
+}
+
 type Config struct {
 	MQTT           MQTTConfig        `json:"mqtt"`
 	Miele          MieleConfig       `json:"miele"`
+	Web            *WebConfig        `json:"web,omitempty"`
 	Names          map[string]string `json:"names,omitempty"`
 	SendFullUpdate bool              `json:"send-full-update"`
 	LogLevel       string            `json:"loglevel,omitempty"`
@@ -159,6 +171,9 @@ func ApplyDefaults(c *Config) {
 	}
 	if c.MQTT.Discovery.DeviceNamePrefix == "" {
 		c.MQTT.Discovery.DeviceNamePrefix = "Miele"
+	}
+	if c.Web != nil && c.Web.Port == 0 {
+		c.Web.Port = 8080
 	}
 	if c.Miele.SSEBackoff == nil {
 		c.Miele.SSEBackoff = &SSEBackoffConfig{}

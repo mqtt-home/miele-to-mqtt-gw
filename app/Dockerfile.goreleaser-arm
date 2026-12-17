@@ -1,6 +1,7 @@
 FROM scratch
 
 COPY miele2mqtt /miele2mqtt
+COPY web/dist /web/dist
 
 USER 65534:65534
 
