@@ -588,3 +588,46 @@ func TestSSE_DataLineWithoutSpaceAfterColon(t *testing.T) {
 		t.Fatal("timed out")
 	}
 }
+
+// Without a token every attempt counts as a failure and the wait grows to
+// minutes. A login must not have to sit that out: Close wakes the loop.
+func TestSSE_CloseReconnectsAtOnceWithTheNewToken(t *testing.T) {
+	var token atomic.Value
+	token.Store("")
+	connected := make(chan string, 4)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		connected <- r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		fw := newFlushWriter(w)
+		fw.Write("event: devices\n")
+		fw.Write("data: {\"ok\":{\"x\":1}}\n")
+		fw.Write("\n")
+		time.Sleep(100 * time.Millisecond)
+	}))
+	t.Cleanup(srv.Close)
+
+	c := Start(Options{
+		AccessToken:        func() string { return token.Load().(string) },
+		URL:                srv.URL,
+		HTTPClient:         srv.Client(),
+		BaseReconnectDelay: time.Hour, // the wait a login would have to sit out
+		MaxReconnectDelay:  time.Hour,
+		OnDevices:          func([]api.Device) {},
+	})
+	defer c.Stop()
+
+	// The first attempt had no token; the loop now waits for an hour.
+	time.Sleep(50 * time.Millisecond)
+	token.Store("fresh")
+	c.Close()
+
+	select {
+	case bearer := <-connected:
+		if bearer != "Bearer fresh" {
+			t.Errorf("Authorization = %q, want the new token", bearer)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the loop did not reconnect after Close")
+	}
+}

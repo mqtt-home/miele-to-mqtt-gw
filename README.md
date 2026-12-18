@@ -245,7 +245,10 @@ failed ... MIELE_API_MANAGEMENT_CALL_NOT_SUCCESSFUL`). What remains is the
 where you also pick the appliances the bridge may see.
 
 1. Start the bridge and open its web UI (`http://<host>:8080`).
-2. Press **Log in at Miele**, log in, select your appliances and confirm.
+2. Press **Log in at Miele** and log in with your Miele account. After the
+   password Miele shows one more page: **select your appliances and grant the
+   access**. Without that step you are not sent back and the bridge stays
+   logged out.
 3. Miele sends the browser back to the bridge, which is logged in from then on.
 
 This is needed once. The bridge renews the access on its own (the access token

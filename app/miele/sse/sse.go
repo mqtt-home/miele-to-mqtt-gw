@@ -85,6 +85,8 @@ type Client struct {
 	lastEvent                time.Time
 	stopOnce                 sync.Once
 	stopCh                   chan struct{}
+	// wakeCh cuts the wait before the next reconnect short (Close).
+	wakeCh chan struct{}
 	watchdog                 *time.Ticker
 	consecutiveFailures      int
 	dispatchedThisConnection bool
@@ -117,7 +119,7 @@ func Start(opts Options) *Client {
 	if opts.FailureThreshold <= 0 {
 		opts.FailureThreshold = 5
 	}
-	c := &Client{opts: opts, stopCh: make(chan struct{})}
+	c := &Client{opts: opts, stopCh: make(chan struct{}), wakeCh: make(chan struct{}, 1)}
 	c.backoffTable = buildBackoffTable(opts.BaseReconnectDelay, opts.MaxReconnectDelay)
 	go c.loop()
 	return c
@@ -152,9 +154,19 @@ func (c *Client) Stop() {
 }
 
 // Close forces the current stream to disconnect so the loop reconnects with a
-// fresh token (used by the token-refresh path).
+// fresh token (used by the token-refresh path). When the loop is waiting out
+// a backoff - up to ten minutes after a row of failures, as while there was no
+// token at all - it reconnects right away: the token is new, so the failures
+// before it say nothing.
 func (c *Client) Close() {
 	c.closeConn()
+	if c.wakeCh == nil {
+		return
+	}
+	select {
+	case c.wakeCh <- struct{}{}:
+	default:
+	}
 }
 
 func (c *Client) loop() {
@@ -162,6 +174,12 @@ func (c *Client) loop() {
 		select {
 		case <-c.stopCh:
 			return
+		default:
+		}
+
+		// A wake-up that arrived before or during the connection is spent.
+		select {
+		case <-c.wakeCh:
 		default:
 		}
 
@@ -184,6 +202,8 @@ func (c *Client) loop() {
 			return
 		case <-time.After(delay):
 			logger.Info("[SSE] Reconnecting...")
+		case <-c.wakeCh:
+			logger.Info("[SSE] Reconnecting with the new token...")
 		}
 	}
 }
