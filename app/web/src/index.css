@@ -74,4 +74,8 @@
   .note.warn { --c: var(--warn); } .note.alert { --c: var(--alert); }
 
   .dev-sub { font-size: 12px; color: var(--ink-3); font-weight: 400; }
+
+  /* An appliance that is off has nothing to show but its header: the header
+     has no bottom padding of its own, because a body normally follows. */
+  .card-h:last-child { padding-bottom: 14px; }
 }
