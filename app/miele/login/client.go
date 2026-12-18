@@ -20,6 +20,14 @@ const (
 
 	codePath  = "/oauth/auth"
 	tokenPath = "/thirdparty/token"
+
+	// The current OAuth2 provider (developer.miele.com/docs/authorization):
+	// the user logs in with a browser and picks the appliances to share.
+	OAuthAuthURL  = "https://auth.domestic.miele-iot.com/partner/realms/mcs/protocol/openid-connect/auth"
+	OAuthTokenURL = "https://auth.domestic.miele-iot.com/partner/realms/mcs/protocol/openid-connect/token"
+
+	// OAuthScope: openid is mandatory; the bridge only reads.
+	OAuthScope = "openid mcs_thirdparty_read"
 )
 
 // Client performs the Miele OAuth2 flow. It is safe for concurrent use; the
@@ -28,6 +36,9 @@ const (
 type Client struct {
 	HTTP    *http.Client
 	BaseURL string
+	// Endpoints of the current provider; tests point them at a stub.
+	OAuthAuthURL  string
+	OAuthTokenURL string
 }
 
 // NewClient returns a Client with a sensible timeout and a redirect policy
@@ -40,8 +51,45 @@ func NewClient() *Client {
 				return http.ErrUseLastResponse
 			},
 		},
-		BaseURL: BaseURL,
+		BaseURL:       BaseURL,
+		OAuthAuthURL:  OAuthAuthURL,
+		OAuthTokenURL: OAuthTokenURL,
 	}
+}
+
+// AuthorizeURL is where the user's browser has to go to log in at Miele. Miele
+// sends it back to redirectURI with ?code=...&state=...
+func (c *Client) AuthorizeURL(cfg config.MieleConfig, redirectURI, state string) string {
+	query := url.Values{}
+	query.Set("client_id", cfg.ClientID)
+	query.Set("response_type", "code")
+	query.Set("scope", OAuthScope)
+	query.Set("redirect_uri", redirectURI)
+	query.Set("state", state)
+	return c.OAuthAuthURL + "?" + query.Encode()
+}
+
+// ExchangeCode turns the code of a browser login into tokens. redirectURI has
+// to be the one the login was started with.
+func (c *Client) ExchangeCode(ctx context.Context, cfg config.MieleConfig, code, redirectURI string) (TokenResult, error) {
+	form := url.Values{}
+	form.Set("client_id", cfg.ClientID)
+	form.Set("client_secret", cfg.ClientSecret)
+	form.Set("code", code)
+	form.Set("redirect_uri", redirectURI)
+	form.Set("grant_type", "authorization_code")
+	return c.postForm(ctx, c.OAuthTokenURL, form)
+}
+
+// RefreshOAuthToken renews a token of the current provider. The refresh token
+// may rotate: the one in the result replaces the old one.
+func (c *Client) RefreshOAuthToken(ctx context.Context, cfg config.MieleConfig, refreshToken string) (TokenResult, error) {
+	form := url.Values{}
+	form.Set("client_id", cfg.ClientID)
+	form.Set("client_secret", cfg.ClientSecret)
+	form.Set("refresh_token", refreshToken)
+	form.Set("grant_type", "refresh_token")
+	return c.postForm(ctx, c.OAuthTokenURL, form)
 }
 
 // FetchCode performs the form post against /oauth/auth and extracts the
@@ -111,7 +159,11 @@ func (c *Client) RefreshToken(ctx context.Context, cfg config.MieleConfig, refre
 }
 
 func (c *Client) postToken(ctx context.Context, form url.Values) (TokenResult, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+tokenPath, strings.NewReader(form.Encode()))
+	return c.postForm(ctx, c.BaseURL+tokenPath, form)
+}
+
+func (c *Client) postForm(ctx context.Context, endpoint string, form url.Values) (TokenResult, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
 		return TokenResult{}, err
 	}
@@ -130,6 +182,9 @@ func (c *Client) postToken(ctx context.Context, form url.Values) (TokenResult, e
 	var out TokenResult
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return TokenResult{}, fmt.Errorf("token endpoint: decode: %w", err)
+	}
+	if out.AccessToken == "" {
+		return TokenResult{}, errors.New("token endpoint: no access token in the answer")
 	}
 	return out, nil
 }

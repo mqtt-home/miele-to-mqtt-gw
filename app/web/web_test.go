@@ -2,9 +2,12 @@ package web
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -40,7 +43,7 @@ func server(t *testing.T, dist string) *Server {
 	cfg.MQTT.Topic = "home/miele"
 	cfg.Miele.Mode = "sse"
 	cfg.Web = &config.WebConfig{Enabled: true, Dir: dist}
-	s := New(cfg)
+	s := New(cfg, nil)
 	s.now = func() time.Time { return time.Date(2026, 12, 17, 18, 0, 0, 0, time.UTC) }
 	return s
 }
@@ -212,5 +215,120 @@ func TestStaticFiles(t *testing.T) {
 		if recorder.Header().Get("X-Frame-Options") != "" {
 			t.Errorf("%s: must stay embeddable", c.path)
 		}
+	}
+}
+
+type fakeAuth struct {
+	required    bool
+	code        string
+	redirectURI string
+	fail        bool
+}
+
+func (f *fakeAuth) LoginRequired() bool { return f.required }
+
+func (f *fakeAuth) AuthorizeURL(redirectURI, state string) string {
+	return "https://miele.example/auth?redirect_uri=" + url.QueryEscape(redirectURI) + "&state=" + state
+}
+
+func (f *fakeAuth) CompleteLogin(_ context.Context, code, redirectURI string) error {
+	if f.fail {
+		return errors.New("refused")
+	}
+	f.code, f.redirectURI, f.required = code, redirectURI, false
+	return nil
+}
+
+func authServer(t *testing.T, auth *fakeAuth) *Server {
+	t.Helper()
+	cfg := config.Config{Names: map[string]string{}}
+	cfg.Web = &config.WebConfig{Enabled: true, Dir: t.TempDir()}
+	return New(cfg, auth)
+}
+
+// startLogin follows /oauth/login and returns the state and redirect URI Miele would get.
+func startLogin(t *testing.T, s *Server, headers map[string]string) (state, redirectURI string) {
+	t.Helper()
+	request := httptest.NewRequest("GET", "http://10.0.0.5:8080/oauth/login", nil)
+	for k, v := range headers {
+		request.Header.Set(k, v)
+	}
+	recorder := httptest.NewRecorder()
+	s.mux.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusFound {
+		t.Fatalf("login: status %d", recorder.Code)
+	}
+	target, err := url.Parse(recorder.Header().Get("Location"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return target.Query().Get("state"), target.Query().Get("redirect_uri")
+}
+
+func callback(s *Server, query string) *httptest.ResponseRecorder {
+	recorder := httptest.NewRecorder()
+	s.mux.ServeHTTP(recorder, httptest.NewRequest("GET", "/oauth/callback?"+query, nil))
+	return recorder
+}
+
+func TestLoginRoundTrip(t *testing.T) {
+	auth := &fakeAuth{required: true}
+	s := authServer(t, auth)
+	if !s.Status().LoginRequired {
+		t.Fatal("status must say that a login is required")
+	}
+
+	// behind a reverse proxy the public address counts
+	state, redirectURI := startLogin(t, s, map[string]string{"X-Forwarded-Proto": "https", "X-Forwarded-Host": "miele.example.org"})
+	if redirectURI != "https://miele.example.org/oauth/callback" {
+		t.Errorf("redirect_uri = %q", redirectURI)
+	}
+
+	recorder := callback(s, "code=abc&state="+state)
+	if got := recorder.Header().Get("Location"); recorder.Code != http.StatusFound || got != "/?login=ok" {
+		t.Errorf("callback: %d %q", recorder.Code, got)
+	}
+	if auth.code != "abc" || auth.redirectURI != redirectURI {
+		t.Errorf("exchange got code %q, redirect %q", auth.code, auth.redirectURI)
+	}
+	if s.Status().LoginRequired {
+		t.Error("logged in now")
+	}
+
+	// the same answer a second time is refused
+	if got := callback(s, "code=abc&state="+state).Header().Get("Location"); got != "/?login=expired" {
+		t.Errorf("replay: %q", got)
+	}
+}
+
+func TestRedirectURIWithoutProxyIsTheAddressOfTheRequest(t *testing.T) {
+	_, redirectURI := startLogin(t, authServer(t, &fakeAuth{}), nil)
+	if redirectURI != "http://10.0.0.5:8080/oauth/callback" {
+		t.Errorf("redirect_uri = %q", redirectURI)
+	}
+}
+
+func TestCallbackNobodyAskedForIsRefused(t *testing.T) {
+	auth := &fakeAuth{required: true}
+	s := authServer(t, auth)
+	if got := callback(s, "code=abc&state=made-up").Header().Get("Location"); got != "/?login=expired" {
+		t.Errorf("location %q", got)
+	}
+	if auth.code != "" {
+		t.Error("the code must not be exchanged")
+	}
+}
+
+func TestCallbackWithErrorOrRefusedCode(t *testing.T) {
+	auth := &fakeAuth{required: true, fail: true}
+	s := authServer(t, auth)
+
+	state, _ := startLogin(t, s, nil)
+	if got := callback(s, "error=access_denied&state="+state).Header().Get("Location"); got != "/?login=failed" {
+		t.Errorf("denied: %q", got)
+	}
+	state, _ = startLogin(t, s, nil)
+	if got := callback(s, "code=abc&state="+state).Header().Get("Location"); got != "/?login=failed" {
+		t.Errorf("refused code: %q", got)
 	}
 }

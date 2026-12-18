@@ -17,11 +17,14 @@ type Status struct {
 	Version string `json:"version"`
 	// Cloud is the state of the connection to the Miele cloud, the same value
 	// as on <topic>/bridge/miele: connected, degraded, disconnected, unknown.
-	Cloud     string   `json:"cloud"`
-	Mode      string   `json:"mode"`
-	Topic     string   `json:"topic"`
-	UpdatedAt string   `json:"updated_at"`
-	Devices   []Device `json:"devices"`
+	Cloud string `json:"cloud"`
+	// LoginRequired: the bridge has no working token and waits for a login
+	// with the browser (GET /oauth/login).
+	LoginRequired bool     `json:"login_required"`
+	Mode          string   `json:"mode"`
+	Topic         string   `json:"topic"`
+	UpdatedAt     string   `json:"updated_at"`
+	Devices       []Device `json:"devices"`
 }
 
 // Device is one appliance, put together from the small MQTT message and the

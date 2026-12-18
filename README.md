@@ -236,12 +236,51 @@ every discovery topic it announced during the run, so HA removes the device
 from its registry. A hard crash (kill -9, OOM, panic) leaves the retained
 payloads in the broker; the next bridge start re-asserts them.
 
+# Login
+
+Miele has switched off the login with user name and password for third-party
+applications (December 2026: every attempt is answered with `Authentication
+failed ... MIELE_API_MANAGEMENT_CALL_NOT_SUCCESSFUL`). What remains is the
+[OAuth2 login with the browser](https://developer.miele.com/docs/authorization),
+where you also pick the appliances the bridge may see.
+
+1. Start the bridge and open its web UI (`http://<host>:8080`).
+2. Press **Log in at Miele**, log in, select your appliances and confirm.
+3. Miele sends the browser back to the bridge, which is logged in from then on.
+
+This is needed once. The bridge renews the access on its own (the access token
+lasts an hour, the refresh token much longer) and keeps the tokens across
+restarts:
+
+- in the config file itself (`"persistToken": true`, the default), or
+- in a file of their own when the config file is read-only, for example in
+  Kubernetes: `"token-file": "/data/token.json"` in the `miele` section, on a
+  volume that survives restarts.
+
+If the tokens are lost or Miele revokes them, the web UI asks for the login
+again and `<topic>/bridge/miele` says `disconnected`.
+
+Notes:
+
+- Your `client-id` and `client-secret` stay as they are.
+- Miele sends the browser back to `<address of the web UI>/oauth/callback`.
+  The bridge takes that address from the request (also behind a reverse proxy
+  that sets `X-Forwarded-Proto` / `X-Forwarded-Host`). Set
+  `"redirect-uri"` in the `miele` section if it gets it wrong.
+- `username` and `password` are only used for the old login. The bridge still
+  tries it when they are configured and it has no token, for countries the new
+  login does not cover yet; you can remove them otherwise.
+- A token in the config (`miele.token`) keeps working and is renewed the same
+  way.
+
 # Web UI
 
-The bridge can serve a small status page: one card per appliance (state,
-programme, phase, remaining time, signals) and the state of the connection to
-the Miele cloud, updated live. It is read-only, and it is **off unless you turn
-it on** - without a `web` section nothing listens, as in earlier versions.
+The bridge serves a small page: the login at Miele (see above), one card per
+appliance (state, programme, phase, remaining time, signals) and the state of
+the connection to the Miele cloud, updated live. Apart from the login it is
+read-only.
+
+It is **on by default** on port 8080. To change the port or turn it off:
 
 ```json
 {
@@ -254,8 +293,8 @@ it on** - without a `web` section nothing listens, as in earlier versions.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `enabled` | `false` | Start the web server |
-| `port` | `8080` | Port to listen on |
+| `enabled` | `true` | Start the web server. With `false` the bridge cannot log in at Miele on its own any more |
+| `port` | `8080` | Port to listen on. A port that is taken is logged and does not stop the bridge |
 | `dir` | `./web/dist/` | Where the built page lives; the Docker images carry it at `/web/dist` |
 
 With Docker, publish the port (`-p 8080:8080`). The page is German or English,
@@ -264,8 +303,9 @@ the appliances come from `names` in the config (device ID to name), then from
 the name given in the Miele app, then from the appliance type.
 
 Endpoints: `/api/status` (JSON snapshot), `/api/events` (the same as
-Server-Sent Events), `/api/health`. There is no authentication: expose the port
-only inside your own network.
+Server-Sent Events), `/api/health`, `/oauth/login` and `/oauth/callback` for
+the login. There is no authentication: expose the port only inside your own
+network.
 
 # run
 

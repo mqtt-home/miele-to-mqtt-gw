@@ -3,6 +3,7 @@ package login
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -20,7 +21,14 @@ type Manager struct {
 	devices   *api.Client
 	now       func() time.Time
 	onRefresh func(now, expiresAt time.Time)
+	// required is set while only a browser login can get a working token.
+	required bool
 }
+
+// ErrLoginRequired means the bridge cannot log in on its own: there is no
+// usable token, and the password login of the legacy provider is not
+// configured or was refused. The user has to log in with a browser.
+var ErrLoginRequired = errors.New("browser login at Miele required")
 
 // NewManager builds a Manager with default Miele API clients. Tests can
 // substitute clients via the exported fields.
@@ -82,6 +90,16 @@ func (m *Manager) SetToken(t *Token) {
 // validUntil is missing or unparseable, expiry defaults to now+1h to match
 // lib/config/config.ts:recoverToken.
 func (m *Manager) RecoverFromConfig(c config.Config) {
+	if c.Miele.TokenFile != "" {
+		t, err := loadTokenFile(c.Miele.TokenFile)
+		if err != nil {
+			logger.Error("Failed to read the token file", "file", c.Miele.TokenFile, "error", err)
+		} else if t != nil {
+			m.SetToken(t)
+			logger.Info("Recovered token from the token file")
+			return
+		}
+	}
 	if c.Miele.Token == nil {
 		return
 	}
@@ -104,16 +122,54 @@ func (m *Manager) RecoverFromConfig(c config.Config) {
 	logger.Info("Recovered token from config")
 }
 
-// Login obtains a fresh token, refreshing when possible and falling back to
-// the full username/password flow when not.
+// LoginRequired reports whether only a browser login can get the bridge
+// going again.
+func (m *Manager) LoginRequired() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.required
+}
+
+func (m *Manager) setRequired(required bool) {
+	m.mu.Lock()
+	m.required = required
+	m.mu.Unlock()
+}
+
+// AuthorizeURL is where the browser has to go for the login at Miele.
+func (m *Manager) AuthorizeURL(redirectURI, state string) string {
+	return m.login.AuthorizeURL(config.Get().Miele, redirectURI, state)
+}
+
+// CompleteLogin finishes a browser login: it exchanges the code Miele sent
+// back for tokens and stores them.
+func (m *Manager) CompleteLogin(ctx context.Context, code, redirectURI string) error {
+	res, err := m.login.ExchangeCode(ctx, config.Get().Miele, code, redirectURI)
+	if err != nil {
+		return err
+	}
+	t := Convert(res, m.now())
+	m.SetToken(&t)
+	m.finish(&t)
+	logger.Info("Browser login successful")
+	return nil
+}
+
+// Login obtains a fresh token without the user:
 //
-// Mirrors lib/miele/login/login.ts:
 //  1. If we have a token, try fetching devices with it.
-//  2. If that fails OR we are within 24h of expiry, try the refresh-token grant.
-//  3. If refresh fails OR we never had a token, perform the code+token exchange.
+//  2. If that fails OR the token is about to expire, try the refresh-token
+//     grant: first at the current provider, then at the legacy one (a token
+//     only works where it was issued).
+//  3. If that fails OR we never had a token, and username and password are
+//     configured, perform the password login of the legacy provider. Miele has
+//     switched it off for the countries of the current provider.
 //
-// On success the token is stored in memory and (when config.miele.persistToken
-// is true) written to the config file.
+// When none of it works the error wraps ErrLoginRequired: the user has to log
+// in with a browser (CompleteLogin).
+//
+// On success the token is stored in memory, in miele.token-file when set, and
+// (when config.miele.persistToken is true) in the config file.
 func (m *Manager) Login(ctx context.Context) (*Token, error) {
 	cfg := config.Get().Miele
 	now := m.now()
@@ -122,11 +178,24 @@ func (m *Manager) Login(ctx context.Context) (*Token, error) {
 	current := m.Current()
 
 	if current != nil && current.RefreshToken != "" && (!connected || NeedsRefresh(current, now)) {
-		res, err := m.login.RefreshToken(ctx, cfg, current.RefreshToken)
+		res, err := m.login.RefreshOAuthToken(ctx, cfg, current.RefreshToken)
+		if err != nil {
+			var legacyErr error
+			res, legacyErr = m.login.RefreshToken(ctx, cfg, current.RefreshToken)
+			if legacyErr != nil {
+				err = fmt.Errorf("current provider: %v; legacy provider: %v", err, legacyErr)
+			} else {
+				err = nil
+			}
+		}
 		if err != nil {
 			logger.Error("Token refresh failed. Falling back to full login.", "error", err)
 			connected = false
 		} else {
+			// A provider that does not rotate the refresh token may leave it out.
+			if res.RefreshToken == "" {
+				res.RefreshToken = current.RefreshToken
+			}
 			t := Convert(res, m.now())
 			m.SetToken(&t)
 			connected = true
@@ -134,9 +203,14 @@ func (m *Manager) Login(ctx context.Context) (*Token, error) {
 	}
 
 	if !connected || m.Current() == nil {
+		if cfg.Username == "" || cfg.Password == "" {
+			m.setRequired(true)
+			return nil, ErrLoginRequired
+		}
 		code, err := m.login.FetchCode(ctx, cfg)
 		if err != nil {
-			return nil, err
+			m.setRequired(true)
+			return nil, fmt.Errorf("%w (password login refused: %v)", ErrLoginRequired, err)
 		}
 		res, err := m.login.FetchToken(ctx, cfg, code)
 		if err != nil {
@@ -151,6 +225,22 @@ func (m *Manager) Login(ctx context.Context) (*Token, error) {
 		return nil, errors.New("login: token is nil after login flow")
 	}
 
+	m.finish(final)
+	logger.Info("Login successful")
+	return final, nil
+}
+
+// finish stores a token that works and tells the listeners.
+func (m *Manager) finish(final *Token) {
+	cfg := config.Get().Miele
+	m.setRequired(false)
+
+	if cfg.TokenFile != "" {
+		if err := saveTokenFile(cfg.TokenFile, final); err != nil {
+			logger.Error("Failed to write the token file", "file", cfg.TokenFile, "error", err)
+		}
+	}
+
 	if cfg.PersistToken {
 		config.PersistToken(config.TokenConfig{
 			Access:     final.AccessToken,
@@ -162,9 +252,6 @@ func (m *Manager) Login(ctx context.Context) (*Token, error) {
 	if m.onRefresh != nil {
 		m.onRefresh(m.now(), final.ExpiresAt)
 	}
-
-	logger.Info("Login successful")
-	return final, nil
 }
 
 // assertConnection mirrors lib/miele/login/login.ts:assertConnection: a

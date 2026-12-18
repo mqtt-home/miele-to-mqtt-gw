@@ -386,7 +386,7 @@ func TestLogin_RefreshFailure_FallsBackToFullLogin(t *testing.T) {
 	p := filepath.Join(tmp, "config.json")
 	os.WriteFile(p, []byte(`{
         "mqtt": {"url": "tcp://x", "topic": "miele"},
-        "miele": {"client-id": "cid", "client-secret": "csec", "persistToken": false}
+        "miele": {"client-id": "cid", "client-secret": "csec", "username": "alice", "password": "pw", "persistToken": false}
     }`), 0o600)
 	if _, err := config.LoadConfig(p); err != nil {
 		t.Fatalf("LoadConfig: %v", err)

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -34,6 +35,8 @@ type app struct {
 
 	// web is nil unless the web UI is enabled in the config.
 	web *web.Server
+
+	lastLoginAttempt time.Time
 }
 
 func newApp(cfg config.Config, mgr *login.Manager) *app {
@@ -44,9 +47,31 @@ func newApp(cfg config.Config, mgr *login.Manager) *app {
 		pub: bridge.New(cfg),
 	}
 	if cfg.Web != nil && cfg.Web.Enabled {
-		a.web = web.New(cfg)
+		a.web = web.New(cfg, browserLogin{a})
 	}
 	return a
+}
+
+// browserLogin is the login at Miele as the web UI drives it.
+type browserLogin struct{ a *app }
+
+func (b browserLogin) LoginRequired() bool { return b.a.mgr.LoginRequired() }
+
+func (b browserLogin) AuthorizeURL(redirectURI, state string) string {
+	return b.a.mgr.AuthorizeURL(redirectURI, state)
+}
+
+// CompleteLogin stores the new token and puts it to use at once: the SSE
+// stream reconnects with it and the appliances are fetched.
+func (b browserLogin) CompleteLogin(ctx context.Context, code, redirectURI string) error {
+	if err := b.a.mgr.CompleteLogin(ctx, code, redirectURI); err != nil {
+		return err
+	}
+	if b.a.sse != nil {
+		b.a.sse.Close()
+	}
+	go b.a.pollOnce(context.Background())
+	return nil
 }
 
 // setCloud reports the state of the Miele cloud connection to MQTT and, when
@@ -200,18 +225,42 @@ func (a *app) startRefreshCheck(ctx context.Context) {
 }
 
 func (a *app) maybeRefresh(ctx context.Context) {
+	// Waiting for the user's browser login: asking Miele again every minute
+	// changes nothing and only risks locking the account.
+	if a.mgr.LoginRequired() && time.Since(a.lastLoginAttempt) < loginRetryInterval {
+		return
+	}
 	tok := a.mgr.Current()
-	if !login.NeedsRefresh(tok, time.Now()) {
+	if tok != nil && !a.mgr.LoginRequired() && !login.NeedsRefresh(tok, time.Now()) {
+		return
+	}
+	if tok == nil && !a.mgr.LoginRequired() {
 		return
 	}
 	logger.Info("Token refresh required. Reconnecting.")
+	a.lastLoginAttempt = time.Now()
+	if _, err := a.mgr.Login(ctx); err != nil {
+		logger.Error("Re-login failed", "error", err)
+		if errors.Is(err, login.ErrLoginRequired) {
+			a.setCloud("disconnected")
+		}
+		if a.web != nil {
+			a.web.Refresh()
+		}
+		return
+	}
+	// The stream reconnects with the new bearer.
 	if a.sse != nil {
 		a.sse.Close()
 	}
-	if _, err := a.mgr.Login(ctx); err != nil {
-		logger.Error("Re-login failed", "error", err)
+	if a.web != nil {
+		a.web.Refresh()
 	}
 }
+
+// loginRetryInterval is how often the bridge tries on its own while it waits
+// for a browser login.
+const loginRetryInterval = 30 * time.Minute
 
 // pollingHealthy reports whether the polling loop has had at least one
 // successful poll since process start. The SSE client uses this to decide

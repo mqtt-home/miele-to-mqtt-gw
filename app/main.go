@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	_ "expvar"
 	"net/http"
 	_ "net/http/pprof"
@@ -64,8 +65,18 @@ func main() {
 	defer cancel()
 
 	if _, err := mgr.Login(ctx); err != nil {
-		logger.Error("Initial login failed", "error", err)
-		os.Exit(1)
+		// Miele only offers a login with the browser now. With the web UI
+		// the bridge keeps running and waits for it; without one there is
+		// no way to log in, so stop as before.
+		webUI := cfg.Web != nil && cfg.Web.Enabled
+		if !webUI || !errors.Is(err, login.ErrLoginRequired) {
+			logger.Error("Initial login failed", "error", err)
+			if errors.Is(err, login.ErrLoginRequired) {
+				logger.Error("Miele requires a login with the browser, but the web UI is turned off: remove \"enabled\": false from \"web\", see README \"Login\"")
+			}
+			os.Exit(1)
+		}
+		logger.Warn("Not logged in at Miele: open the web UI and log in", "port", cfg.Web.Port, "reason", err)
 	}
 
 	// MQTT connection. mqtt-gateway handles `bridge/state` (online/offline)

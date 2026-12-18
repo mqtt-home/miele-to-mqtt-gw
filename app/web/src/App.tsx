@@ -1,6 +1,6 @@
 import type { CSSProperties, ReactNode } from 'react';
 import {
-  Bot, CircleAlert, Clock, Cloud, CloudOff, Coffee, CookingPot, DoorOpen, Droplets, Flame, Info, ListChecks,
+  Bot, CircleAlert, CircleCheck, Clock, Cloud, CloudOff, Coffee, CookingPot, DoorOpen, Droplets, Flame, Info, KeyRound, ListChecks, LogIn,
   Microwave, Plug, Refrigerator, RotateCw, Shirt, Snowflake, Thermometer, Timer, Utensils, WashingMachine, Wind,
   Wine, Zap, type LucideIcon,
 } from 'lucide-react';
@@ -162,6 +162,38 @@ function DeviceCard({ device: d }: { device: Device }) {
   );
 }
 
+// The outcome of a login that just came back from Miele (?login=ok|failed|expired).
+const loginResult = new URLSearchParams(window.location.search).get('login');
+if (loginResult) {
+  // Keep it out of the address bar: a reload should not show it again.
+  window.history.replaceState(null, '', window.location.pathname);
+}
+
+function LoginResult() {
+  const { t } = useI18n();
+  if (loginResult === 'ok') return <div className="note" style={tint('var(--ok)')}><CircleCheck />{t('login.ok')}</div>;
+  if (loginResult === 'failed') return <div className="note alert"><CircleAlert />{t('login.failed')}</div>;
+  if (loginResult === 'expired') return <div className="note warn"><Info />{t('login.expired')}</div>;
+  return null;
+}
+
+function LoginCard() {
+  const { t } = useI18n();
+  return (
+    <section className="card">
+      <div className="card-h">
+        <span className="ico sm" style={tint('var(--warn)')}><KeyRound /></span>
+        <h3>{t('login.title')}</h3>
+      </div>
+      <div className="card-b space-y-4">
+        <p className="text-sm text-muted-foreground">{t('login.body')}</p>
+        {/* _top: inside a dashboard's iframe the Miele login would be blocked. */}
+        <a className="btn primary" href="/oauth/login" target="_top"><LogIn />{t('login.button')}</a>
+      </div>
+    </section>
+  );
+}
+
 function CloudCard({ status, count }: { status: Status; count: number }) {
   const { t, ago, when } = useI18n();
   const cloud = ['connected', 'degraded', 'disconnected'].includes(status.cloud) ? status.cloud : 'unknown';
@@ -207,8 +239,10 @@ export function App() {
           <div className="text-muted-foreground">{t('waiting')}</div>
         ) : (
           <>
+            <LoginResult />
+            {status.login_required === true && <LoginCard />}
             {devices.map((d) => <DeviceCard key={d.id} device={d} />)}
-            {devices.length === 0 && <div className="text-muted-foreground">{t('devices.none')}</div>}
+            {devices.length === 0 && status.login_required !== true && <div className="text-muted-foreground">{t('devices.none')}</div>}
             <CloudCard status={status} count={devices.length} />
           </>
         )}

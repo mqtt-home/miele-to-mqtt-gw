@@ -17,6 +17,9 @@ type Token struct {
 	RefreshToken string
 	TokenType    string
 	ExpiresAt    time.Time
+	// Lifetime is how long the token was valid when it was issued; zero when
+	// unknown (a token recovered from the config).
+	Lifetime time.Duration
 }
 
 // Convert turns a freshly-fetched TokenResult into a Token using now as the
@@ -27,14 +30,22 @@ func Convert(r TokenResult, now time.Time) Token {
 		RefreshToken: r.RefreshToken,
 		TokenType:    r.TokenType,
 		ExpiresAt:    now.Add(time.Duration(r.ExpiresIn) * time.Second),
+		Lifetime:     time.Duration(r.ExpiresIn) * time.Second,
 	}
 }
 
-// NeedsRefresh returns true when the token is within one day of expiring (or
-// already expired). Matches lib/miele/login/login.ts:needsRefresh.
+// NeedsRefresh returns true when the token is about to expire (or already
+// has). The tokens of the legacy provider live for 30 days and are renewed a
+// day ahead, as in lib/miele/login/login.ts:needsRefresh. The tokens of the
+// current provider live for one hour: a day ahead would mean "always", so
+// those are renewed in the last sixth of their life (10 minutes).
 func NeedsRefresh(t *Token, now time.Time) bool {
 	if t == nil {
 		return false
 	}
-	return !t.ExpiresAt.After(now.Add(24 * time.Hour))
+	margin := 24 * time.Hour
+	if t.Lifetime > 0 && t.Lifetime < 48*time.Hour {
+		margin = t.Lifetime / 6
+	}
+	return !t.ExpiresAt.After(now.Add(margin))
 }

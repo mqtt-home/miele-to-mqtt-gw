@@ -28,6 +28,7 @@ export interface Device {
 export interface Status {
   version: string;
   cloud: string;
+  login_required: boolean;
   mode: string;
   topic: string;
   updated_at: string;

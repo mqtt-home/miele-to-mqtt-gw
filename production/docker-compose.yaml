@@ -6,6 +6,9 @@ services:
             TZ: "Europe/Berlin"
         hostname: mielemqtt
         image: pharndt/mielemqtt
+        ports:
+          # web UI, needed for the login at Miele
+          - "8080:8080"
         volumes:
             - ./config:/var/lib/miele-to-mqtt-gw:rw
         restart: always

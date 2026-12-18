@@ -22,6 +22,8 @@ type Server struct {
 	cfg     config.Config
 	distDir string
 	mux     *http.ServeMux
+	auth    Auth
+	logins  pendingLogins
 
 	mu      sync.RWMutex
 	cloud   string
@@ -34,8 +36,9 @@ type Server struct {
 	now func() time.Time
 }
 
-// New builds the server; Start makes it listen.
-func New(cfg config.Config) *Server {
+// New builds the server; Start makes it listen. auth may be nil: then the
+// page cannot start a login at Miele.
+func New(cfg config.Config, auth Auth) *Server {
 	distDir := "./web/dist/"
 	if cfg.Web != nil && cfg.Web.Dir != "" {
 		distDir = cfg.Web.Dir
@@ -44,6 +47,7 @@ func New(cfg config.Config) *Server {
 		cfg:     cfg,
 		distDir: distDir,
 		mux:     http.NewServeMux(),
+		auth:    auth,
 		cloud:   "unknown",
 		devices: make(map[string]Device),
 		clients: make(map[chan string]struct{}),
@@ -52,6 +56,10 @@ func New(cfg config.Config) *Server {
 	s.mux.HandleFunc("GET /api/health", s.health)
 	s.mux.HandleFunc("GET /api/status", s.getStatus)
 	s.mux.HandleFunc("GET /api/events", s.events)
+	if auth != nil {
+		s.mux.HandleFunc("GET /oauth/login", s.oauthLogin)
+		s.mux.HandleFunc("GET /oauth/callback", s.oauthCallback)
+	}
 	// No X-Frame-Options / frame-ancestors: dashboards show the page in an
 	// iframe.
 	s.mux.HandleFunc("/", spaHandler(distDir))
@@ -69,6 +77,12 @@ func (s *Server) UpdateDevice(id string, small transform.SmallMessage, raw []byt
 	s.updated = now
 	s.mu.Unlock()
 
+	s.broadcast()
+}
+
+// Refresh pushes the snapshot again, for changes the server does not see
+// itself (the login state).
+func (s *Server) Refresh() {
 	s.broadcast()
 }
 
@@ -102,6 +116,9 @@ func (s *Server) Status() Status {
 		Mode:    s.cfg.Miele.Mode,
 		Topic:   s.cfg.MQTT.Topic,
 		Devices: devices,
+	}
+	if s.auth != nil {
+		status.LoginRequired = s.auth.LoginRequired()
 	}
 	if !s.updated.IsZero() {
 		status.UpdatedAt = s.updated.UTC().Format(time.RFC3339)
@@ -219,7 +236,7 @@ func spaHandler(distDir string) http.HandlerFunc {
 				return
 			}
 		}
-		if strings.HasPrefix(r.URL.Path, "/assets/") || strings.HasPrefix(r.URL.Path, "/api/") {
+		if strings.HasPrefix(r.URL.Path, "/assets/") || strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/oauth/") {
 			http.NotFound(w, r)
 			return
 		}

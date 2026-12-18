@@ -473,19 +473,29 @@ func TestPersistToken_NoOpWhenPersistDisabled(t *testing.T) {
 	}
 }
 
-// A config from before the web UI existed must not start a web server.
-func TestWebIsOffWithoutAWebSection(t *testing.T) {
-	c := Config{}
-	ApplyDefaults(&c)
-	if c.Web != nil {
-		t.Errorf("web must stay unset, got %+v", c.Web)
+func loadWeb(t *testing.T, web string) *WebConfig {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "config.json")
+	content := `{"mqtt": {"url": "tcp://x", "topic": "miele"}, "miele": {"client-id": "c", "client-secret": "s"}` + web + `}`
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
 	}
+	c, err := LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c.Web
 }
 
-func TestWebPortDefaultsTo8080(t *testing.T) {
-	c := Config{Web: &WebConfig{Enabled: true}}
-	ApplyDefaults(&c)
-	if c.Web.Port != 8080 {
-		t.Errorf("port %d, want 8080", c.Web.Port)
+// The web UI is where the user logs in at Miele, so it is on by default.
+func TestWebIsOnByDefaultAndCanBeTurnedOff(t *testing.T) {
+	if web := loadWeb(t, ``); web == nil || !web.Enabled || web.Port != 8080 {
+		t.Errorf("no web section: %+v", web)
+	}
+	if web := loadWeb(t, `, "web": {"port": 9000}`); !web.Enabled || web.Port != 9000 {
+		t.Errorf("port only: %+v", web)
+	}
+	if web := loadWeb(t, `, "web": {"enabled": false}`); web.Enabled {
+		t.Errorf("turned off: %+v", web)
 	}
 }

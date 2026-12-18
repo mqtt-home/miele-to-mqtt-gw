@@ -5,6 +5,9 @@ services:
     hostname: mielemqtt
     image: pharndt/mielemqtt:${VERSION}
     build: ./app
+    ports:
+      # web UI, needed for the login at Miele
+      - "8080:8080"
     volumes:
       - ./production/config:/var/lib/miele-to-mqtt-gw:ro
     restart: "no"

@@ -62,6 +62,13 @@ type MieleConfig struct {
 	Token                   *TokenConfig       `json:"token,omitempty"`
 	ConnectionCheckInterval int                `json:"connection-check-interval,omitempty"`
 	PersistToken            bool               `json:"persistToken"`
+	// TokenFile keeps the tokens in a file of their own, for setups where
+	// the config file is read-only (a Kubernetes ConfigMap).
+	TokenFile string `json:"token-file,omitempty"`
+	// RedirectURI is where Miele sends the browser back after the login,
+	// <address of the web UI>/oauth/callback. Only needed when the web UI
+	// cannot tell its own public address from the request.
+	RedirectURI string `json:"redirect-uri,omitempty"`
 	SSEBackoff              *SSEBackoffConfig  `json:"sse-backoff,omitempty"`
 }
 
@@ -103,8 +110,8 @@ func (c *SSEBackoffConfig) MaxDelayDuration() time.Duration {
 	return d
 }
 
-// WebConfig turns on the web UI. Without a "web" section there is no web
-// server at all, as in every version before it existed.
+// WebConfig is the web UI. It is on by default, because it is where the user
+// logs in at Miele; "web": {"enabled": false} turns it off.
 type WebConfig struct {
 	Enabled bool `json:"enabled"`
 	// Port defaults to 8080.
@@ -172,7 +179,10 @@ func ApplyDefaults(c *Config) {
 	if c.MQTT.Discovery.DeviceNamePrefix == "" {
 		c.MQTT.Discovery.DeviceNamePrefix = "Miele"
 	}
-	if c.Web != nil && c.Web.Port == 0 {
+	if c.Web == nil {
+		c.Web = &WebConfig{Enabled: true}
+	}
+	if c.Web.Port == 0 {
 		c.Web.Port = 8080
 	}
 	if c.Miele.SSEBackoff == nil {
@@ -237,6 +247,8 @@ func LoadConfig(path string) (Config, error) {
 		Miele: MieleConfig{
 			PersistToken: true,
 		},
+		// enabled unless the file says "enabled": false
+		Web: &WebConfig{Enabled: true},
 		SendFullUpdate: true,
 	}
 
