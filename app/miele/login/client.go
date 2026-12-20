@@ -162,6 +162,11 @@ func (c *Client) postToken(ctx context.Context, form url.Values) (TokenResult, e
 	return c.postForm(ctx, c.BaseURL+tokenPath, form)
 }
 
+// ErrUnavailable means the login server of Miele did not answer or answered
+// with a server error. That says nothing about the token: it may work again
+// once Miele is back, so no new login is asked for.
+var ErrUnavailable = errors.New("login server of Miele is not available")
+
 func (c *Client) postForm(ctx context.Context, endpoint string, form url.Values) (TokenResult, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
@@ -171,9 +176,12 @@ func (c *Client) postForm(ctx context.Context, endpoint string, form url.Values)
 
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return TokenResult{}, err
+		return TokenResult{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode >= http.StatusInternalServerError {
+		return TokenResult{}, fmt.Errorf("%w: token endpoint: status %d", ErrUnavailable, resp.StatusCode)
+	}
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
 		return TokenResult{}, fmt.Errorf("token endpoint: status %d: %s", resp.StatusCode, string(body))

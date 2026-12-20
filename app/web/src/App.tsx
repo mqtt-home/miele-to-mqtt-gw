@@ -173,8 +173,25 @@ function LoginResult() {
   const { t } = useI18n();
   if (loginResult === 'ok') return <div className="note" style={tint('var(--ok)')}><CircleCheck />{t('login.ok')}</div>;
   if (loginResult === 'failed') return <div className="note alert"><CircleAlert />{t('login.failed')}</div>;
+  if (loginResult === 'unavailable') return <div className="note warn"><Info />{t('login.unavailable')}</div>;
   if (loginResult === 'expired') return <div className="note warn"><Info />{t('login.expired')}</div>;
   return null;
+}
+
+// Miele's login server is down: nothing to do here but wait.
+function UnavailableCard() {
+  const { t } = useI18n();
+  return (
+    <section className="card">
+      <div className="card-h">
+        <span className="ico sm" style={tint('var(--warn)')}><CloudOff /></span>
+        <h3>{t('unavailable.title')}</h3>
+      </div>
+      <div className="card-b">
+        <p className="text-sm text-muted-foreground">{t('unavailable.body')}</p>
+      </div>
+    </section>
+  );
 }
 
 function LoginCard() {
@@ -240,7 +257,9 @@ export function App() {
         ) : (
           <>
             <LoginResult />
-            {status.login_required === true && <LoginCard />}
+            {status.miele_unavailable === true
+              ? <UnavailableCard />
+              : status.login_required === true && <LoginCard />}
             {devices.map((d) => <DeviceCard key={d.id} device={d} />)}
             {devices.length === 0 && status.login_required !== true && <div className="text-muted-foreground">{t('devices.none')}</div>}
             <CloudCard status={status} count={devices.length} />

@@ -69,14 +69,19 @@ func main() {
 		// the bridge keeps running and waits for it; without one there is
 		// no way to log in, so stop as before.
 		webUI := cfg.Web != nil && cfg.Web.Enabled
-		if !webUI || !errors.Is(err, login.ErrLoginRequired) {
+		waitable := errors.Is(err, login.ErrLoginRequired) || errors.Is(err, login.ErrUnavailable)
+		if !webUI || !waitable {
 			logger.Error("Initial login failed", "error", err)
 			if errors.Is(err, login.ErrLoginRequired) {
 				logger.Error("Miele requires a login with the browser, but the web UI is turned off: remove \"enabled\": false from \"web\", see README \"Login\"")
 			}
 			os.Exit(1)
 		}
-		logger.Warn("Not logged in at Miele: open the web UI and log in", "port", cfg.Web.Port, "reason", err)
+		if errors.Is(err, login.ErrUnavailable) {
+			logger.Warn("The login server of Miele is not available, trying again", "reason", err)
+		} else {
+			logger.Warn("Not logged in at Miele: open the web UI and log in", "port", cfg.Web.Port, "reason", err)
+		}
 	}
 
 	// MQTT connection. mqtt-gateway handles `bridge/state` (online/offline)

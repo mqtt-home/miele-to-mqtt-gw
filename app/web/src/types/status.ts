@@ -29,6 +29,7 @@ export interface Status {
   version: string;
   cloud: string;
   login_required: boolean;
+  miele_unavailable?: boolean;
   mode: string;
   topic: string;
   updated_at: string;

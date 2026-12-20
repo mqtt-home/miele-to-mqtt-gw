@@ -23,6 +23,9 @@ type Manager struct {
 	onRefresh func(now, expiresAt time.Time)
 	// required is set while only a browser login can get a working token.
 	required bool
+	// unavailable is set while the login server of Miele is down: the token
+	// could not be renewed, but nothing says that it is no longer good.
+	unavailable bool
 }
 
 // ErrLoginRequired means the bridge cannot log in on its own: there is no
@@ -133,6 +136,21 @@ func (m *Manager) LoginRequired() bool {
 func (m *Manager) setRequired(required bool) {
 	m.mu.Lock()
 	m.required = required
+	m.unavailable = false
+	m.mu.Unlock()
+}
+
+// Unavailable reports whether the bridge is waiting for the login server of
+// Miele to come back. It tries again on its own; a login would not help.
+func (m *Manager) Unavailable() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.unavailable
+}
+
+func (m *Manager) setUnavailable() {
+	m.mu.Lock()
+	m.unavailable = true
 	m.mu.Unlock()
 }
 
@@ -146,6 +164,9 @@ func (m *Manager) AuthorizeURL(redirectURI, state string) string {
 func (m *Manager) CompleteLogin(ctx context.Context, code, redirectURI string) error {
 	res, err := m.login.ExchangeCode(ctx, config.Get().Miele, code, redirectURI)
 	if err != nil {
+		if errors.Is(err, ErrUnavailable) {
+			m.setUnavailable()
+		}
 		return err
 	}
 	t := Convert(res, m.now())
@@ -176,10 +197,12 @@ func (m *Manager) Login(ctx context.Context) (*Token, error) {
 
 	connected := m.assertConnection(ctx)
 	current := m.Current()
+	outage := false
 
 	if current != nil && current.RefreshToken != "" && (!connected || NeedsRefresh(current, now)) {
 		res, err := m.login.RefreshOAuthToken(ctx, cfg, current.RefreshToken)
 		if err != nil {
+			outage = errors.Is(err, ErrUnavailable)
 			var legacyErr error
 			res, legacyErr = m.login.RefreshToken(ctx, cfg, current.RefreshToken)
 			if legacyErr != nil {
@@ -204,6 +227,13 @@ func (m *Manager) Login(ctx context.Context) (*Token, error) {
 
 	if !connected || m.Current() == nil {
 		if cfg.Username == "" || cfg.Password == "" {
+			if outage {
+				// The token was not refused, Miele just did not answer:
+				// keep it and try again later instead of asking for a login.
+				m.setRequired(false)
+				m.setUnavailable()
+				return nil, ErrUnavailable
+			}
 			m.setRequired(true)
 			return nil, ErrLoginRequired
 		}

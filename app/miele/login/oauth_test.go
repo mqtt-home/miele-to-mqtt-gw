@@ -236,3 +236,73 @@ func TestNeedsRefreshForShortLivedTokens(t *testing.T) {
 		t.Error("unknown lifetime keeps the 24h rule")
 	}
 }
+
+// Miele's login server answered 503 for a day (2026-12-19). The token was not
+// refused, so the bridge keeps it, does not ask for a login, and is back as
+// soon as Miele is.
+func TestOutageOfTheLoginServerIsNotALoginRequest(t *testing.T) {
+	down := true
+	p := &provider{
+		token: func(url.Values) (int, string) {
+			if down {
+				return 503, `<html>503 Service Temporarily Unavailable</html>`
+			}
+			return 200, `{"access_token":"a2","refresh_token":"r2","token_type":"Bearer","expires_in":3600}`
+		},
+	}
+	lc, apiC := p.start(t)
+	loadConfig(t, `{"client-id": "cid", "client-secret": "csec", "persistToken": false}`)
+
+	m := NewManager()
+	m.SetClients(lc, apiC)
+	m.SetNowFunc(func() time.Time { return at })
+	m.SetToken(&Token{AccessToken: "a1", RefreshToken: "r1", ExpiresAt: at.Add(5 * time.Minute), Lifetime: time.Hour})
+
+	_, err := m.Login(context.Background())
+	if !errors.Is(err, ErrUnavailable) || errors.Is(err, ErrLoginRequired) {
+		t.Fatalf("err = %v", err)
+	}
+	if m.LoginRequired() || !m.Unavailable() {
+		t.Errorf("required = %v, unavailable = %v", m.LoginRequired(), m.Unavailable())
+	}
+	if cur := m.Current(); cur == nil || cur.RefreshToken != "r1" {
+		t.Errorf("the token must be kept: %+v", cur)
+	}
+
+	down = false
+	if _, err := m.Login(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if m.Unavailable() || m.LoginRequired() || m.Current().RefreshToken != "r2" {
+		t.Errorf("back: unavailable = %v, required = %v, token %+v", m.Unavailable(), m.LoginRequired(), m.Current())
+	}
+}
+
+// A refused refresh token still asks for the browser.
+func TestRefusedRefreshTokenAsksForTheBrowser(t *testing.T) {
+	p := &provider{token: func(url.Values) (int, string) { return 400, `{"error":"invalid_grant"}` }}
+	lc, apiC := p.start(t)
+	loadConfig(t, `{"client-id": "cid", "client-secret": "csec", "persistToken": false}`)
+
+	m := NewManager()
+	m.SetClients(lc, apiC)
+	m.SetNowFunc(func() time.Time { return at })
+	m.SetToken(&Token{AccessToken: "a1", RefreshToken: "r1", ExpiresAt: at.Add(5 * time.Minute), Lifetime: time.Hour})
+
+	_, err := m.Login(context.Background())
+	if !errors.Is(err, ErrLoginRequired) || !m.LoginRequired() || m.Unavailable() {
+		t.Errorf("err = %v, required = %v, unavailable = %v", err, m.LoginRequired(), m.Unavailable())
+	}
+}
+
+func TestCodeExchangeDuringAnOutageSaysSo(t *testing.T) {
+	p := &provider{token: func(url.Values) (int, string) { return 503, `` }}
+	lc, apiC := p.start(t)
+	loadConfig(t, `{"client-id": "cid", "client-secret": "csec", "persistToken": false}`)
+
+	m := NewManager()
+	m.SetClients(lc, apiC)
+	if err := m.CompleteLogin(context.Background(), "code", "https://x/oauth/callback"); !errors.Is(err, ErrUnavailable) || !m.Unavailable() {
+		t.Errorf("err = %v, unavailable = %v", err, m.Unavailable())
+	}
+}

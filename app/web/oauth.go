@@ -18,6 +18,9 @@ import (
 type Auth interface {
 	// LoginRequired reports whether the bridge has no working token.
 	LoginRequired() bool
+	// Unavailable reports whether the login server of Miele is down: the
+	// bridge tries again on its own and a login would not help.
+	Unavailable() bool
 	// AuthorizeURL is the login page at Miele for this redirect URI and state.
 	AuthorizeURL(redirectURI, state string) string
 	// CompleteLogin exchanges the code for tokens and puts them to use.
@@ -121,6 +124,12 @@ func (s *Server) oauthCallback(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
 	defer cancel()
 	if err := s.auth.CompleteLogin(ctx, query.Get("code"), login.redirectURI); err != nil {
+		if s.auth.Unavailable() {
+			logger.Error("The login server of Miele is not available", "error", err)
+			s.broadcast()
+			http.Redirect(w, r, "/?login=unavailable", http.StatusFound)
+			return
+		}
 		logger.Error("Miele refused the login code", "error", err)
 		http.Redirect(w, r, "/?login=failed", http.StatusFound)
 		return

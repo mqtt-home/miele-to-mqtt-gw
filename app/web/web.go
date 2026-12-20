@@ -119,6 +119,7 @@ func (s *Server) Status() Status {
 	}
 	if s.auth != nil {
 		status.LoginRequired = s.auth.LoginRequired()
+		status.MieleUnavailable = s.auth.Unavailable()
 	}
 	if !s.updated.IsZero() {
 		status.UpdatedAt = s.updated.UTC().Format(time.RFC3339)

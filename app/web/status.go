@@ -20,11 +20,15 @@ type Status struct {
 	Cloud string `json:"cloud"`
 	// LoginRequired: the bridge has no working token and waits for a login
 	// with the browser (GET /oauth/login).
-	LoginRequired bool     `json:"login_required"`
-	Mode          string   `json:"mode"`
-	Topic         string   `json:"topic"`
-	UpdatedAt     string   `json:"updated_at"`
-	Devices       []Device `json:"devices"`
+	LoginRequired bool `json:"login_required"`
+	// MieleUnavailable: the login server of Miele is down. The bridge keeps
+	// its token and tries again; the page says so instead of asking for a
+	// login.
+	MieleUnavailable bool     `json:"miele_unavailable"`
+	Mode             string   `json:"mode"`
+	Topic            string   `json:"topic"`
+	UpdatedAt        string   `json:"updated_at"`
+	Devices          []Device `json:"devices"`
 }
 
 // Device is one appliance, put together from the small MQTT message and the

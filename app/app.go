@@ -21,17 +21,17 @@ import (
 // app wires together login + SSE + polling + MQTT publishing. It is created
 // once per run by main, after config has been loaded and MQTT has connected.
 type app struct {
-	cfg     config.Config
-	mgr     *login.Manager
-	api     *api.Client
-	pub     *bridge.Publisher
-	sse     *sse.Client
+	cfg config.Config
+	mgr *login.Manager
+	api *api.Client
+	pub *bridge.Publisher
+	sse *sse.Client
 
-	mu            sync.Mutex
-	stopRefresh   chan struct{}
-	stopPolling   chan struct{}
-	refreshDone   chan struct{}
-	pollingDone   chan struct{}
+	mu          sync.Mutex
+	stopRefresh chan struct{}
+	stopPolling chan struct{}
+	refreshDone chan struct{}
+	pollingDone chan struct{}
 
 	// web is nil unless the web UI is enabled in the config.
 	web *web.Server
@@ -56,6 +56,7 @@ func newApp(cfg config.Config, mgr *login.Manager) *app {
 type browserLogin struct{ a *app }
 
 func (b browserLogin) LoginRequired() bool { return b.a.mgr.LoginRequired() }
+func (b browserLogin) Unavailable() bool   { return b.a.mgr.Unavailable() }
 
 func (b browserLogin) AuthorizeURL(redirectURI, state string) string {
 	return b.a.mgr.AuthorizeURL(redirectURI, state)
@@ -230,18 +231,23 @@ func (a *app) maybeRefresh(ctx context.Context) {
 	if a.mgr.LoginRequired() && time.Since(a.lastLoginAttempt) < loginRetryInterval {
 		return
 	}
-	tok := a.mgr.Current()
-	if tok != nil && !a.mgr.LoginRequired() && !login.NeedsRefresh(tok, time.Now()) {
+	// Miele's login server is down: ask again every few minutes.
+	if a.mgr.Unavailable() && time.Since(a.lastLoginAttempt) < unavailableRetryInterval {
 		return
 	}
-	if tok == nil && !a.mgr.LoginRequired() {
+	waiting := a.mgr.LoginRequired() || a.mgr.Unavailable()
+	tok := a.mgr.Current()
+	if tok != nil && !waiting && !login.NeedsRefresh(tok, time.Now()) {
+		return
+	}
+	if tok == nil && !waiting {
 		return
 	}
 	logger.Info("Token refresh required. Reconnecting.")
 	a.lastLoginAttempt = time.Now()
 	if _, err := a.mgr.Login(ctx); err != nil {
 		logger.Error("Re-login failed", "error", err)
-		if errors.Is(err, login.ErrLoginRequired) {
+		if errors.Is(err, login.ErrLoginRequired) || errors.Is(err, login.ErrUnavailable) {
 			a.setCloud("disconnected")
 		}
 		if a.web != nil {
@@ -261,6 +267,10 @@ func (a *app) maybeRefresh(ctx context.Context) {
 // loginRetryInterval is how often the bridge tries on its own while it waits
 // for a browser login.
 const loginRetryInterval = 30 * time.Minute
+
+// unavailableRetryInterval is how often the bridge asks again while the login
+// server of Miele is down.
+const unavailableRetryInterval = 5 * time.Minute
 
 // pollingHealthy reports whether the polling loop has had at least one
 // successful poll since process start. The SSE client uses this to decide

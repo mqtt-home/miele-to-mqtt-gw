@@ -220,18 +220,23 @@ func TestStaticFiles(t *testing.T) {
 
 type fakeAuth struct {
 	required    bool
+	unavailable bool
 	code        string
 	redirectURI string
 	fail        bool
 }
 
 func (f *fakeAuth) LoginRequired() bool { return f.required }
+func (f *fakeAuth) Unavailable() bool   { return f.unavailable }
 
 func (f *fakeAuth) AuthorizeURL(redirectURI, state string) string {
 	return "https://miele.example/auth?redirect_uri=" + url.QueryEscape(redirectURI) + "&state=" + state
 }
 
 func (f *fakeAuth) CompleteLogin(_ context.Context, code, redirectURI string) error {
+	if f.unavailable {
+		return errors.New("503")
+	}
 	if f.fail {
 		return errors.New("refused")
 	}
@@ -330,5 +335,17 @@ func TestCallbackWithErrorOrRefusedCode(t *testing.T) {
 	state, _ = startLogin(t, s, nil)
 	if got := callback(s, "code=abc&state="+state).Header().Get("Location"); got != "/?login=failed" {
 		t.Errorf("refused code: %q", got)
+	}
+}
+
+func TestOutageAtMieleIsReportedInsteadOfALoginRequest(t *testing.T) {
+	auth := &fakeAuth{unavailable: true}
+	s := authServer(t, auth)
+	if st := s.Status(); !st.MieleUnavailable || st.LoginRequired {
+		t.Errorf("status: unavailable = %v, login required = %v", st.MieleUnavailable, st.LoginRequired)
+	}
+	state, _ := startLogin(t, s, nil)
+	if got := callback(s, "code=abc&state="+state).Header().Get("Location"); got != "/?login=unavailable" {
+		t.Errorf("callback: %q", got)
 	}
 }

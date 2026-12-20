@@ -263,6 +263,11 @@ restarts:
 If the tokens are lost or Miele revokes them, the web UI asks for the login
 again and `<topic>/bridge/miele` says `disconnected`.
 
+When the login server of Miele is down (it answered 503 for a day in
+December 2026), the bridge keeps its tokens, tries again every five minutes
+and the web UI says that Miele is not available instead of asking for a
+login (`miele_unavailable` in `/api/status`).
+
 Notes:
 
 - Your `client-id` and `client-secret` stay as they are.
