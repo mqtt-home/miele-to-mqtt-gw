@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.29
 
 # Build stage for the web UI
-FROM node:22-alpine AS frontend-builder
+FROM node:26-alpine AS frontend-builder
 
 WORKDIR /app/web
 
