@@ -49,6 +49,9 @@ type TokenConfig struct {
 	Access     string `json:"access"`
 	Refresh    string `json:"refresh"`
 	ValidUntil string `json:"validUntil,omitempty"`
+	// RefreshValidUntil is when the refresh token ends and a new login is
+	// needed; empty when Miele did not say.
+	RefreshValidUntil string `json:"refreshValidUntil,omitempty"`
 }
 
 type MieleConfig struct {
@@ -69,6 +72,9 @@ type MieleConfig struct {
 	// <address of the web UI>/oauth/callback. Only needed when the web UI
 	// cannot tell its own public address from the request.
 	RedirectURI string `json:"redirect-uri,omitempty"`
+	// ReloginWarningDays is how many days before the login at Miele expires
+	// the bridge starts to warn (MQTT and web UI).
+	ReloginWarningDays int `json:"relogin-warning-days,omitempty"`
 	SSEBackoff              *SSEBackoffConfig  `json:"sse-backoff,omitempty"`
 }
 
@@ -141,6 +147,25 @@ func (c Config) MieleStateTopic() string {
 	return c.MQTT.Topic + "/bridge/miele"
 }
 
+// MieleNextLoginTopic carries when the login at Miele expires.
+func (c Config) MieleNextLoginTopic() string {
+	return c.MieleStateTopic() + "/next-login-required"
+}
+
+// MieleWarningTopic carries a message for the user, empty when all is well.
+func (c Config) MieleWarningTopic() string {
+	return c.MieleStateTopic() + "/warning"
+}
+
+// LoginExpiresSoon reports whether a login that ends at expiresAt is due for
+// renewal by the user. A zero expiresAt (unknown) never is.
+func (m MieleConfig) LoginExpiresSoon(expiresAt, now time.Time) bool {
+	if expiresAt.IsZero() {
+		return false
+	}
+	return !now.Before(expiresAt.AddDate(0, 0, -m.ReloginWarningDays))
+}
+
 var (
 	mu         sync.RWMutex
 	cfg        Config
@@ -163,6 +188,9 @@ func ApplyDefaults(c *Config) {
 	}
 	if c.Miele.ConnectionCheckInterval == 0 {
 		c.Miele.ConnectionCheckInterval = 10000
+	}
+	if c.Miele.ReloginWarningDays <= 0 {
+		c.Miele.ReloginWarningDays = 14
 	}
 	if c.LogLevel == "" {
 		c.LogLevel = "info"
@@ -334,6 +362,9 @@ func PersistToken(token TokenConfig) {
 	if token.ValidUntil != "" {
 		newTok["validUntil"] = token.ValidUntil
 	}
+	if token.RefreshValidUntil != "" {
+		newTok["refreshValidUntil"] = token.RefreshValidUntil
+	}
 
 	if existing, ok := mieleAny["token"].(map[string]any); ok {
 		if tokensEqual(existing, newTok) {
@@ -361,6 +392,8 @@ func PersistToken(token TokenConfig) {
 		Access:     token.Access,
 		Refresh:    token.Refresh,
 		ValidUntil: token.ValidUntil,
+
+		RefreshValidUntil: token.RefreshValidUntil,
 	}
 	mu.Unlock()
 

@@ -58,16 +58,19 @@ type browserLogin struct{ a *app }
 func (b browserLogin) LoginRequired() bool { return b.a.mgr.LoginRequired() }
 func (b browserLogin) Unavailable() bool   { return b.a.mgr.Unavailable() }
 
-func (b browserLogin) AuthorizeURL(redirectURI, state string) string {
-	return b.a.mgr.AuthorizeURL(redirectURI, state)
+func (b browserLogin) LoginExpiresAt() time.Time { return b.a.mgr.LoginExpiresAt() }
+
+func (b browserLogin) AuthorizeURL(redirectURI, state, challenge string) string {
+	return b.a.mgr.AuthorizeURL(redirectURI, state, challenge)
 }
 
 // CompleteLogin stores the new token and puts it to use at once: the SSE
 // stream reconnects with it and the appliances are fetched.
-func (b browserLogin) CompleteLogin(ctx context.Context, code, redirectURI string) error {
-	if err := b.a.mgr.CompleteLogin(ctx, code, redirectURI); err != nil {
+func (b browserLogin) CompleteLogin(ctx context.Context, code, redirectURI, verifier string) error {
+	if err := b.a.mgr.CompleteLogin(ctx, code, redirectURI, verifier); err != nil {
 		return err
 	}
+	b.a.publishLoginExpiry()
 	if b.a.sse != nil {
 		b.a.sse.Close()
 	}
@@ -94,6 +97,7 @@ func (a *app) start(ctx context.Context) {
 	metrics.SetSSEConnection("unknown")
 	a.setCloud("unknown")
 	a.mgr.SetOnRefresh(metrics.RecordTokenRefresh)
+	a.publishLoginExpiry()
 
 	if a.cfg.Miele.Mode == "sse" {
 		backoff := a.cfg.Miele.SSEBackoff
@@ -220,6 +224,7 @@ func (a *app) startRefreshCheck(ctx context.Context) {
 				return
 			case <-ticker.C:
 				a.maybeRefresh(ctx)
+				a.publishLoginExpiry()
 			}
 		}
 	}()
@@ -262,6 +267,25 @@ func (a *app) maybeRefresh(ctx context.Context) {
 	if a.web != nil {
 		a.web.Refresh()
 	}
+}
+
+// publishLoginExpiry tells MQTT when the login at Miele expires and warns when
+// the user has to act.
+func (a *app) publishLoginExpiry() {
+	expiresAt := a.mgr.LoginExpiresAt()
+	a.pub.PublishNextLogin(expiresAt)
+	a.pub.PublishWarning(loginWarning(a.cfg.Miele, a.mgr.LoginRequired(), expiresAt, time.Now()))
+}
+
+// loginWarning is the message for the user, or "" when there is nothing to do.
+func loginWarning(cfg config.MieleConfig, required bool, expiresAt, now time.Time) string {
+	if required {
+		return "Login at Miele required: open the web UI and log in"
+	}
+	if cfg.LoginExpiresSoon(expiresAt, now) {
+		return "Login at Miele expires on " + expiresAt.UTC().Format(time.DateOnly) + ": open the web UI and log in again"
+	}
+	return ""
 }
 
 // loginRetryInterval is how often the bridge tries on its own while it waits

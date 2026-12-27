@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"sync"
+	"time"
 
 	"github.com/mqtt-home/miele-to-mqtt-gw/config"
 	"github.com/mqtt-home/miele-to-mqtt-gw/miele/transform"
@@ -24,6 +25,8 @@ type Publisher struct {
 	mu               sync.Mutex
 	lastHash         map[string]string
 	mieleLast        string
+	nextLoginLast    *string
+	warningLast      *string
 	discoveredTopics map[string]struct{}
 }
 
@@ -130,6 +133,40 @@ func (p *Publisher) PublishMieleState(state string) {
 	}
 	logger.Info("Miele connection state", "state", state)
 	mqtt.PublishAbsolute(p.cfg.MieleStateTopic(), state, p.cfg.MQTT.Retain)
+}
+
+// PublishNextLogin updates `<topic>/bridge/miele/next-login-required` to the
+// time the login at Miele expires (RFC 3339, UTC). A zero time (unknown)
+// clears it. Repeated values are suppressed.
+func (p *Publisher) PublishNextLogin(at time.Time) {
+	payload := ""
+	if !at.IsZero() {
+		payload = at.UTC().Format(time.RFC3339)
+	}
+	p.publishChanged(&p.nextLoginLast, p.cfg.MieleNextLoginTopic(), payload)
+}
+
+// PublishWarning updates `<topic>/bridge/miele/warning`; an empty message
+// clears it. Repeated messages are suppressed.
+func (p *Publisher) PublishWarning(message string) {
+	if p.publishChanged(&p.warningLast, p.cfg.MieleWarningTopic(), message) && message != "" {
+		logger.Warn(message)
+	}
+}
+
+// publishChanged publishes unless payload is what was published last. The
+// first value always goes out, also an empty one: it clears what an earlier
+// run may have left retained.
+func (p *Publisher) publishChanged(last **string, topic, payload string) bool {
+	p.mu.Lock()
+	same := *last != nil && **last == payload
+	*last = &payload
+	p.mu.Unlock()
+	if same {
+		return false
+	}
+	publishAbsolute(topic, payload, p.cfg.MQTT.Retain)
+	return true
 }
 
 func hashPayload(b []byte) string {

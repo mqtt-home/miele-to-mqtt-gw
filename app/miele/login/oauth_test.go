@@ -78,7 +78,7 @@ var at = time.Date(2026, 12, 18, 8, 0, 0, 0, time.UTC)
 
 func TestAuthorizeURL(t *testing.T) {
 	lc := NewClient()
-	got, err := url.Parse(lc.AuthorizeURL(config.MieleConfig{ClientID: "cid"}, "https://miele.example/oauth/callback", "s1"))
+	got, err := url.Parse(lc.AuthorizeURL(config.MieleConfig{ClientID: "cid"}, "https://miele.example/oauth/callback", "s1", "ch1"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,6 +89,7 @@ func TestAuthorizeURL(t *testing.T) {
 	want := map[string]string{
 		"client_id": "cid", "response_type": "code", "scope": "openid mcs_thirdparty_read",
 		"redirect_uri": "https://miele.example/oauth/callback", "state": "s1",
+		"code_challenge": "ch1", "code_challenge_method": "S256",
 	}
 	for k, v := range want {
 		if q.Get(k) != v {
@@ -99,7 +100,7 @@ func TestAuthorizeURL(t *testing.T) {
 
 func TestCompleteLoginExchangesTheCodeAndWritesTheTokenFile(t *testing.T) {
 	p := &provider{token: func(url.Values) (int, string) {
-		return 200, `{"access_token":"a1","refresh_token":"r1","token_type":"Bearer","expires_in":3600}`
+		return 200, `{"access_token":"a1","refresh_token":"r1","token_type":"Bearer","expires_in":3600,"refresh_expires_in":86400}`
 	}}
 	lc, apiC := p.start(t)
 	dir := t.TempDir()
@@ -111,14 +112,14 @@ func TestCompleteLoginExchangesTheCodeAndWritesTheTokenFile(t *testing.T) {
 	m.SetNowFunc(func() time.Time { return at })
 	m.setRequired(true)
 
-	if err := m.CompleteLogin(context.Background(), "the-code", "https://miele.example/oauth/callback"); err != nil {
+	if err := m.CompleteLogin(context.Background(), "the-code", "https://miele.example/oauth/callback", "ver"); err != nil {
 		t.Fatal(err)
 	}
 
 	form := p.forms[0]
 	for k, v := range map[string]string{
 		"grant_type": "authorization_code", "code": "the-code", "client_id": "cid", "client_secret": "csec",
-		"redirect_uri": "https://miele.example/oauth/callback",
+		"redirect_uri": "https://miele.example/oauth/callback", "code_verifier": "ver",
 	} {
 		if form.Get(k) != v {
 			t.Errorf("%s = %q, want %q", k, form.Get(k), v)
@@ -140,7 +141,7 @@ func TestCompleteLoginExchangesTheCodeAndWritesTheTokenFile(t *testing.T) {
 	restarted := NewManager()
 	restarted.RecoverFromConfig(config.Get())
 	got := restarted.Current()
-	if got == nil || got.AccessToken != "a1" || got.RefreshToken != "r1" || !got.ExpiresAt.Equal(at.Add(time.Hour)) || got.Lifetime != time.Hour {
+	if got == nil || got.AccessToken != "a1" || got.RefreshToken != "r1" || !got.ExpiresAt.Equal(at.Add(time.Hour)) || got.Lifetime != time.Hour || !got.RefreshExpiresAt.Equal(at.Add(24*time.Hour)) {
 		t.Errorf("recovered: %+v", got)
 	}
 }
@@ -302,7 +303,117 @@ func TestCodeExchangeDuringAnOutageSaysSo(t *testing.T) {
 
 	m := NewManager()
 	m.SetClients(lc, apiC)
-	if err := m.CompleteLogin(context.Background(), "code", "https://x/oauth/callback"); !errors.Is(err, ErrUnavailable) || !m.Unavailable() {
+	if err := m.CompleteLogin(context.Background(), "code", "https://x/oauth/callback", "ver"); !errors.Is(err, ErrUnavailable) || !m.Unavailable() {
 		t.Errorf("err = %v, unavailable = %v", err, m.Unavailable())
+	}
+}
+
+// The expiry of the refresh token survives a restart via the config file, and
+// a refresh that keeps the refresh token without repeating its expiry.
+func TestLoginExpiryIsKept(t *testing.T) {
+	p := &provider{token: func(form url.Values) (int, string) {
+		if form.Get("grant_type") == "authorization_code" {
+			return 200, `{"access_token":"a1","refresh_token":"r1","expires_in":3600,"refresh_expires_in":86400}`
+		}
+		return 200, `{"access_token":"a2","expires_in":3600}`
+	}}
+	lc, apiC := p.start(t)
+	dir := loadConfig(t, `{"client-id": "cid", "client-secret": "csec"}`)
+
+	m := NewManager()
+	m.SetClients(lc, apiC)
+	m.SetNowFunc(func() time.Time { return at })
+	if err := m.CompleteLogin(context.Background(), "code", "https://x/oauth/callback", "ver"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Login(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := config.LoadConfig(filepath.Join(dir, "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	restarted := NewManager()
+	restarted.RecoverFromConfig(cfg)
+	want := at.Add(24 * time.Hour)
+	if restarted.CurrentAccessToken() != "a2" || !m.LoginExpiresAt().Equal(want) || !restarted.LoginExpiresAt().Equal(want) {
+		t.Errorf("before restart %v, after %v (%+v)", m.LoginExpiresAt(), restarted.LoginExpiresAt(), restarted.Current())
+	}
+}
+
+// A browser login that finishes while a refresh of the old token is running
+// wins, whatever the refresh brings.
+func TestBrowserLoginWinsOverARunningRefresh(t *testing.T) {
+	for name, refreshStatus := range map[string]int{"refresh succeeds": 200, "refresh refused": 400} {
+		t.Run(name, func(t *testing.T) {
+			refreshing, release := make(chan struct{}), make(chan struct{})
+			exchanged := make(chan struct{})
+			mux := http.NewServeMux()
+			mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+				if r.FormValue("grant_type") == "authorization_code" {
+					w.Write([]byte(`{"access_token":"new","refresh_token":"rnew","expires_in":3600}`))
+					close(exchanged)
+					return
+				}
+				close(refreshing)
+				<-release
+				w.WriteHeader(refreshStatus)
+				w.Write([]byte(`{"access_token":"old2","refresh_token":"rold2","expires_in":3600}`))
+			})
+			srv := httptest.NewServer(mux)
+			t.Cleanup(srv.Close)
+			lc := NewClient()
+			lc.BaseURL, lc.OAuthTokenURL = srv.URL, srv.URL+"/token"
+			loadConfig(t, `{"client-id": "cid", "client-secret": "csec", "persistToken": false}`)
+
+			m := NewManager()
+			m.SetClients(lc, &api.Client{HTTP: srv.Client(), BaseURL: srv.URL})
+			m.SetToken(&Token{AccessToken: "old", RefreshToken: "rold"})
+
+			refreshDone, loginDone := make(chan struct{}), make(chan error, 1)
+			go func() { defer close(refreshDone); m.Login(context.Background()) }()
+			<-refreshing
+			go func() { loginDone <- m.CompleteLogin(context.Background(), "code", "https://x/oauth/callback", "ver") }()
+			<-exchanged
+			// Without the lock the browser login would be done by now.
+			time.Sleep(50 * time.Millisecond)
+			close(release)
+			<-refreshDone
+			if err := <-loginDone; err != nil {
+				t.Fatal(err)
+			}
+			if m.CurrentAccessToken() != "new" || m.LoginRequired() {
+				t.Errorf("token %q, required %v", m.CurrentAccessToken(), m.LoginRequired())
+			}
+		})
+	}
+}
+
+// A browser login that finishes while the old token is still being checked:
+// the new token is neither refreshed nor replaced.
+func TestBrowserLoginDuringTheConnectionCheck(t *testing.T) {
+	var m *Manager
+	p := &provider{token: func(form url.Values) (int, string) {
+		if form.Get("grant_type") == "refresh_token" {
+			t.Error("nothing to refresh")
+		}
+		return 200, `{"access_token":"new","refresh_token":"rnew","expires_in":3600}`
+	}}
+	p.devicesOK = func(string) bool {
+		if err := m.CompleteLogin(context.Background(), "code", "https://x/oauth/callback", "ver"); err != nil {
+			t.Error(err)
+		}
+		return false
+	}
+	lc, apiC := p.start(t)
+	loadConfig(t, `{"client-id": "cid", "client-secret": "csec", "persistToken": false}`)
+	m = NewManager()
+	m.SetClients(lc, apiC)
+	m.SetToken(&Token{AccessToken: "old", RefreshToken: "rold"})
+
+	tok, err := m.Login(context.Background())
+	if err != nil || tok.AccessToken != "new" || m.LoginRequired() {
+		t.Errorf("token %+v, err %v", tok, err)
 	}
 }

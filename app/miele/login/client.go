@@ -58,25 +58,30 @@ func NewClient() *Client {
 }
 
 // AuthorizeURL is where the user's browser has to go to log in at Miele. Miele
-// sends it back to redirectURI with ?code=...&state=...
-func (c *Client) AuthorizeURL(cfg config.MieleConfig, redirectURI, state string) string {
+// sends it back to redirectURI with ?code=...&state=... challenge is the PKCE
+// challenge (RFC 7636, S256) of the verifier that ExchangeCode has to present.
+func (c *Client) AuthorizeURL(cfg config.MieleConfig, redirectURI, state, challenge string) string {
 	query := url.Values{}
 	query.Set("client_id", cfg.ClientID)
 	query.Set("response_type", "code")
 	query.Set("scope", OAuthScope)
 	query.Set("redirect_uri", redirectURI)
 	query.Set("state", state)
+	query.Set("code_challenge", challenge)
+	query.Set("code_challenge_method", "S256")
 	return c.OAuthAuthURL + "?" + query.Encode()
 }
 
 // ExchangeCode turns the code of a browser login into tokens. redirectURI has
-// to be the one the login was started with.
-func (c *Client) ExchangeCode(ctx context.Context, cfg config.MieleConfig, code, redirectURI string) (TokenResult, error) {
+// to be the one the login was started with, verifier the one its challenge was
+// made of.
+func (c *Client) ExchangeCode(ctx context.Context, cfg config.MieleConfig, code, redirectURI, verifier string) (TokenResult, error) {
 	form := url.Values{}
 	form.Set("client_id", cfg.ClientID)
 	form.Set("client_secret", cfg.ClientSecret)
 	form.Set("code", code)
 	form.Set("redirect_uri", redirectURI)
+	form.Set("code_verifier", verifier)
 	form.Set("grant_type", "authorization_code")
 	return c.postForm(ctx, c.OAuthTokenURL, form)
 }

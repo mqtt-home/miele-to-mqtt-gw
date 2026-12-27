@@ -120,6 +120,10 @@ func (s *Server) Status() Status {
 	if s.auth != nil {
 		status.LoginRequired = s.auth.LoginRequired()
 		status.MieleUnavailable = s.auth.Unavailable()
+		if at := s.auth.LoginExpiresAt(); !at.IsZero() {
+			status.LoginExpiresAt = at.UTC().Format(time.RFC3339)
+			status.LoginExpiresSoon = s.cfg.Miele.LoginExpiresSoon(at, s.now())
+		}
 	}
 	if !s.updated.IsZero() {
 		status.UpdatedAt = s.updated.UTC().Format(time.RFC3339)

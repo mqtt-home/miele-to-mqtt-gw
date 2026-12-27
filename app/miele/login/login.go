@@ -26,6 +26,11 @@ type Manager struct {
 	// unavailable is set while the login server of Miele is down: the token
 	// could not be renewed, but nothing says that it is no longer good.
 	unavailable bool
+
+	// installMu is held from reading the token until its replacement is
+	// stored. Without it a refresh that is still running could overwrite the
+	// token of a browser login that finished in the meantime.
+	installMu sync.Mutex
 }
 
 // ErrLoginRequired means the bridge cannot log in on its own: there is no
@@ -116,11 +121,16 @@ func (m *Manager) RecoverFromConfig(c config.Config) {
 	if validUntil.IsZero() {
 		validUntil = m.now().Add(time.Hour)
 	}
+	var refreshValidUntil time.Time
+	if parsed, err := time.Parse(time.RFC3339, tc.RefreshValidUntil); err == nil {
+		refreshValidUntil = parsed
+	}
 	m.SetToken(&Token{
-		AccessToken:  tc.Access,
-		RefreshToken: tc.Refresh,
-		TokenType:    "Bearer",
-		ExpiresAt:    validUntil,
+		AccessToken:      tc.Access,
+		RefreshToken:     tc.Refresh,
+		TokenType:        "Bearer",
+		ExpiresAt:        validUntil,
+		RefreshExpiresAt: refreshValidUntil,
 	})
 	logger.Info("Recovered token from config")
 }
@@ -155,14 +165,24 @@ func (m *Manager) setUnavailable() {
 }
 
 // AuthorizeURL is where the browser has to go for the login at Miele.
-func (m *Manager) AuthorizeURL(redirectURI, state string) string {
-	return m.login.AuthorizeURL(config.Get().Miele, redirectURI, state)
+func (m *Manager) AuthorizeURL(redirectURI, state, challenge string) string {
+	return m.login.AuthorizeURL(config.Get().Miele, redirectURI, state, challenge)
+}
+
+// LoginExpiresAt is when the refresh token ends: from then on the bridge
+// cannot renew its access and the user has to log in again. Zero when unknown.
+func (m *Manager) LoginExpiresAt() time.Time {
+	t := m.Current()
+	if t == nil {
+		return time.Time{}
+	}
+	return t.RefreshExpiresAt
 }
 
 // CompleteLogin finishes a browser login: it exchanges the code Miele sent
 // back for tokens and stores them.
-func (m *Manager) CompleteLogin(ctx context.Context, code, redirectURI string) error {
-	res, err := m.login.ExchangeCode(ctx, config.Get().Miele, code, redirectURI)
+func (m *Manager) CompleteLogin(ctx context.Context, code, redirectURI, verifier string) error {
+	res, err := m.login.ExchangeCode(ctx, config.Get().Miele, code, redirectURI, verifier)
 	if err != nil {
 		if errors.Is(err, ErrUnavailable) {
 			m.setUnavailable()
@@ -170,6 +190,10 @@ func (m *Manager) CompleteLogin(ctx context.Context, code, redirectURI string) e
 		return err
 	}
 	t := Convert(res, m.now())
+	// Waits for a running refresh, then replaces its result. The code is
+	// exchanged before: it is only valid for a short time.
+	m.installMu.Lock()
+	defer m.installMu.Unlock()
 	m.SetToken(&t)
 	m.finish(&t)
 	logger.Info("Browser login successful")
@@ -195,8 +219,17 @@ func (m *Manager) Login(ctx context.Context) (*Token, error) {
 	cfg := config.Get().Miele
 	now := m.now()
 
+	checked := m.CurrentAccessToken()
 	connected := m.assertConnection(ctx)
+
+	m.installMu.Lock()
+	defer m.installMu.Unlock()
 	current := m.Current()
+	if current != nil && current.AccessToken != checked {
+		// Someone else got a new token meanwhile (a browser login): that one
+		// is already stored, and the check above was about the old one.
+		return current, nil
+	}
 	outage := false
 
 	if current != nil && current.RefreshToken != "" && (!connected || NeedsRefresh(current, now)) {
@@ -220,6 +253,9 @@ func (m *Manager) Login(ctx context.Context) (*Token, error) {
 				res.RefreshToken = current.RefreshToken
 			}
 			t := Convert(res, m.now())
+			if t.RefreshExpiresAt.IsZero() && t.RefreshToken == current.RefreshToken {
+				t.RefreshExpiresAt = current.RefreshExpiresAt
+			}
 			m.SetToken(&t)
 			connected = true
 		}
@@ -272,11 +308,15 @@ func (m *Manager) finish(final *Token) {
 	}
 
 	if cfg.PersistToken {
-		config.PersistToken(config.TokenConfig{
+		tc := config.TokenConfig{
 			Access:     final.AccessToken,
 			Refresh:    final.RefreshToken,
 			ValidUntil: final.ExpiresAt.UTC().Format(time.RFC3339),
-		})
+		}
+		if !final.RefreshExpiresAt.IsZero() {
+			tc.RefreshValidUntil = final.RefreshExpiresAt.UTC().Format(time.RFC3339)
+		}
+		config.PersistToken(tc)
 	}
 
 	if m.onRefresh != nil {
