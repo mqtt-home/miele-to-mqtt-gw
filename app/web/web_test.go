@@ -3,6 +3,8 @@ package web
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -224,23 +226,29 @@ type fakeAuth struct {
 	code        string
 	redirectURI string
 	fail        bool
+	challenge   string
+	verifier    string
+	expiresAt   time.Time
 }
 
 func (f *fakeAuth) LoginRequired() bool { return f.required }
 func (f *fakeAuth) Unavailable() bool   { return f.unavailable }
 
-func (f *fakeAuth) AuthorizeURL(redirectURI, state string) string {
+func (f *fakeAuth) LoginExpiresAt() time.Time { return f.expiresAt }
+
+func (f *fakeAuth) AuthorizeURL(redirectURI, state, challenge string) string {
+	f.challenge = challenge
 	return "https://miele.example/auth?redirect_uri=" + url.QueryEscape(redirectURI) + "&state=" + state
 }
 
-func (f *fakeAuth) CompleteLogin(_ context.Context, code, redirectURI string) error {
+func (f *fakeAuth) CompleteLogin(_ context.Context, code, redirectURI, verifier string) error {
 	if f.unavailable {
 		return errors.New("503")
 	}
 	if f.fail {
 		return errors.New("refused")
 	}
-	f.code, f.redirectURI, f.required = code, redirectURI, false
+	f.code, f.redirectURI, f.verifier, f.required = code, redirectURI, verifier, false
 	return nil
 }
 
@@ -296,6 +304,11 @@ func TestLoginRoundTrip(t *testing.T) {
 	if auth.code != "abc" || auth.redirectURI != redirectURI {
 		t.Errorf("exchange got code %q, redirect %q", auth.code, auth.redirectURI)
 	}
+	// PKCE: the exchange presents the secret behind the challenge
+	sum := sha256.Sum256([]byte(auth.verifier))
+	if len(auth.verifier) < 43 || auth.challenge != base64.RawURLEncoding.EncodeToString(sum[:]) {
+		t.Errorf("verifier %q does not match challenge %q", auth.verifier, auth.challenge)
+	}
 	if s.Status().LoginRequired {
 		t.Error("logged in now")
 	}
@@ -347,5 +360,25 @@ func TestOutageAtMieleIsReportedInsteadOfALoginRequest(t *testing.T) {
 	state, _ := startLogin(t, s, nil)
 	if got := callback(s, "code=abc&state="+state).Header().Get("Location"); got != "/?login=unavailable" {
 		t.Errorf("callback: %q", got)
+	}
+}
+
+func TestStatusWarnsBeforeTheLoginExpires(t *testing.T) {
+	now := time.Date(2026, 12, 27, 8, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		expiresAt time.Time
+		at        string
+		soon      bool
+	}{
+		{time.Time{}, "", false},
+		{now.AddDate(0, 0, 15), "2027-01-11T08:00:00Z", false},
+		{now.AddDate(0, 0, 14), "2027-01-10T08:00:00Z", true},
+	} {
+		s := authServer(t, &fakeAuth{expiresAt: c.expiresAt})
+		s.cfg.Miele.ReloginWarningDays = 14
+		s.now = func() time.Time { return now }
+		if st := s.Status(); st.LoginExpiresAt != c.at || st.LoginExpiresSoon != c.soon {
+			t.Errorf("%v: at %q, soon %v", c.expiresAt, st.LoginExpiresAt, st.LoginExpiresSoon)
+		}
 	}
 }

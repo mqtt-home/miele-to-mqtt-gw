@@ -3,6 +3,8 @@ package web
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"net/http"
 	"strings"
@@ -21,10 +23,14 @@ type Auth interface {
 	// Unavailable reports whether the login server of Miele is down: the
 	// bridge tries again on its own and a login would not help.
 	Unavailable() bool
-	// AuthorizeURL is the login page at Miele for this redirect URI and state.
-	AuthorizeURL(redirectURI, state string) string
+	// LoginExpiresAt is when the user has to log in again; zero when unknown.
+	LoginExpiresAt() time.Time
+	// AuthorizeURL is the login page at Miele for this redirect URI, state
+	// and PKCE challenge.
+	AuthorizeURL(redirectURI, state, challenge string) string
 	// CompleteLogin exchanges the code for tokens and puts them to use.
-	CompleteLogin(ctx context.Context, code, redirectURI string) error
+	// verifier belongs to the challenge the login was started with.
+	CompleteLogin(ctx context.Context, code, redirectURI, verifier string) error
 }
 
 // A login has to come back within this time.
@@ -39,15 +45,22 @@ type pendingLogins struct {
 
 type pendingLogin struct {
 	redirectURI string
-	started     time.Time
+	// verifier is the PKCE secret (RFC 7636). Only its hash goes through the
+	// browser, so a code that leaks on the way is useless without it.
+	verifier string
+	started  time.Time
 }
 
-func (p *pendingLogins) add(redirectURI string, now time.Time) (string, error) {
-	raw := make([]byte, 16)
+// add returns the state and the PKCE challenge for a new login.
+func (p *pendingLogins) add(redirectURI string, now time.Time) (state, challenge string, err error) {
+	raw := make([]byte, 16+32)
 	if _, err := rand.Read(raw); err != nil {
-		return "", err
+		return "", "", err
 	}
-	state := hex.EncodeToString(raw)
+	state = hex.EncodeToString(raw[:16])
+	verifier := base64.RawURLEncoding.EncodeToString(raw[16:])
+	sum := sha256.Sum256([]byte(verifier))
+	challenge = base64.RawURLEncoding.EncodeToString(sum[:])
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -59,8 +72,8 @@ func (p *pendingLogins) add(redirectURI string, now time.Time) (string, error) {
 			delete(p.states, s)
 		}
 	}
-	p.states[state] = pendingLogin{redirectURI: redirectURI, started: now}
-	return state, nil
+	p.states[state] = pendingLogin{redirectURI: redirectURI, verifier: verifier, started: now}
+	return state, challenge, nil
 }
 
 // take returns the login for a state once.
@@ -98,13 +111,13 @@ func (s *Server) redirectURI(r *http.Request) string {
 
 func (s *Server) oauthLogin(w http.ResponseWriter, r *http.Request) {
 	redirectURI := s.redirectURI(r)
-	state, err := s.logins.add(redirectURI, s.now())
+	state, challenge, err := s.logins.add(redirectURI, s.now())
 	if err != nil {
 		http.Error(w, "could not start the login", http.StatusInternalServerError)
 		return
 	}
 	logger.Info("Starting the login at Miele", "redirect_uri", redirectURI)
-	http.Redirect(w, r, s.auth.AuthorizeURL(redirectURI, state), http.StatusFound)
+	http.Redirect(w, r, s.auth.AuthorizeURL(redirectURI, state, challenge), http.StatusFound)
 }
 
 func (s *Server) oauthCallback(w http.ResponseWriter, r *http.Request) {
@@ -123,7 +136,7 @@ func (s *Server) oauthCallback(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
 	defer cancel()
-	if err := s.auth.CompleteLogin(ctx, query.Get("code"), login.redirectURI); err != nil {
+	if err := s.auth.CompleteLogin(ctx, query.Get("code"), login.redirectURI, login.verifier); err != nil {
 		if s.auth.Unavailable() {
 			logger.Error("The login server of Miele is not available", "error", err)
 			s.broadcast()

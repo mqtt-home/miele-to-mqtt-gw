@@ -8,6 +8,8 @@ type TokenResult struct {
 	RefreshToken string `json:"refresh_token"`
 	TokenType    string `json:"token_type"`
 	ExpiresIn    int    `json:"expires_in"`
+	// RefreshExpiresIn is only sent by the current provider.
+	RefreshExpiresIn int `json:"refresh_expires_in"`
 }
 
 // Token is the in-process token, with an absolute expiry derived from
@@ -20,18 +22,25 @@ type Token struct {
 	// Lifetime is how long the token was valid when it was issued; zero when
 	// unknown (a token recovered from the config).
 	Lifetime time.Duration
+	// RefreshExpiresAt is when the refresh token ends and the user has to log
+	// in again; zero when the provider did not say.
+	RefreshExpiresAt time.Time
 }
 
 // Convert turns a freshly-fetched TokenResult into a Token using now as the
 // reference time for expiry computation.
 func Convert(r TokenResult, now time.Time) Token {
-	return Token{
+	t := Token{
 		AccessToken:  r.AccessToken,
 		RefreshToken: r.RefreshToken,
 		TokenType:    r.TokenType,
 		ExpiresAt:    now.Add(time.Duration(r.ExpiresIn) * time.Second),
 		Lifetime:     time.Duration(r.ExpiresIn) * time.Second,
 	}
+	if r.RefreshExpiresIn > 0 {
+		t.RefreshExpiresAt = now.Add(time.Duration(r.RefreshExpiresIn) * time.Second)
+	}
+	return t
 }
 
 // NeedsRefresh returns true when the token is about to expire (or already

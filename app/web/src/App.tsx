@@ -211,6 +211,25 @@ function LoginCard() {
   );
 }
 
+// The login still works but ends soon: a new one replaces it without a gap.
+function ExpiringCard({ expiresAt }: { expiresAt: string }) {
+  const { t, locale } = useI18n();
+  const date = new Date(expiresAt).toLocaleDateString(locale, { dateStyle: 'long' });
+  return (
+    <section className="card">
+      <div className="card-h">
+        <span className="ico sm" style={tint('var(--warn)')}><KeyRound /></span>
+        <h3>{t('expiring.title')}</h3>
+      </div>
+      <div className="card-b space-y-4">
+        <div className="facts"><Fact icon={Clock} label={t('expiring.date')}>{date}</Fact></div>
+        <p className="text-sm text-muted-foreground">{t('expiring.body')}</p>
+        <a className="btn primary" href="/oauth/login" target="_top"><LogIn />{t('login.button')}</a>
+      </div>
+    </section>
+  );
+}
+
 function CloudCard({ status, count }: { status: Status; count: number }) {
   const { t, ago, when } = useI18n();
   const cloud = ['connected', 'degraded', 'disconnected'].includes(status.cloud) ? status.cloud : 'unknown';
@@ -259,7 +278,9 @@ export function App() {
             <LoginResult />
             {status.miele_unavailable === true
               ? <UnavailableCard />
-              : status.login_required === true && <LoginCard />}
+              : status.login_required === true
+                ? <LoginCard />
+                : status.login_expires_soon === true && status.login_expires_at && <ExpiringCard expiresAt={status.login_expires_at} />}
             {devices.map((d) => <DeviceCard key={d.id} device={d} />)}
             {devices.length === 0 && status.login_required !== true && <div className="text-muted-foreground">{t('devices.none')}</div>}
             <CloudCard status={status} count={devices.length} />

@@ -3,6 +3,7 @@ package bridge
 import (
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/mqtt-home/miele-to-mqtt-gw/config"
 )
@@ -195,5 +196,35 @@ func TestPublisher_CleanupDiscoveryEmptySetIsNoOp(t *testing.T) {
 
 	if len(rec.calls) != 0 {
 		t.Errorf("expected no publishes for empty set, got %+v", rec.calls)
+	}
+}
+
+func TestPublisher_LoginExpiryAndWarning(t *testing.T) {
+	rec := withStubPublish(t)
+	cfg := discoveryEnabledCfg()
+	p := New(cfg)
+
+	at := time.Date(2027, 11, 21, 22, 33, 12, 0, time.FixedZone("CET", 3600))
+	p.PublishNextLogin(at)
+	p.PublishNextLogin(at)
+	p.PublishNextLogin(time.Time{})
+	p.PublishWarning("") // clears what an earlier run left
+	p.PublishWarning("")
+	p.PublishWarning("act")
+
+	base := cfg.MQTT.Topic + "/bridge/miele/"
+	want := []publishCall{
+		{base + "next-login-required", "2027-11-21T21:33:12Z", cfg.MQTT.Retain},
+		{base + "next-login-required", "", cfg.MQTT.Retain},
+		{base + "warning", "", cfg.MQTT.Retain},
+		{base + "warning", "act", cfg.MQTT.Retain},
+	}
+	if len(rec.calls) != len(want) {
+		t.Fatalf("calls: %+v", rec.calls)
+	}
+	for i := range want {
+		if rec.calls[i] != want[i] {
+			t.Errorf("call %d: %+v, want %+v", i, rec.calls[i], want[i])
+		}
 	}
 }

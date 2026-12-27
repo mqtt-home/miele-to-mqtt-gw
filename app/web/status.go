@@ -24,7 +24,11 @@ type Status struct {
 	// MieleUnavailable: the login server of Miele is down. The bridge keeps
 	// its token and tries again; the page says so instead of asking for a
 	// login.
-	MieleUnavailable bool     `json:"miele_unavailable"`
+	MieleUnavailable bool `json:"miele_unavailable"`
+	// LoginExpiresAt is when the user has to log in again (RFC 3339), empty
+	// when unknown. LoginExpiresSoon: it is time to do so.
+	LoginExpiresAt   string   `json:"login_expires_at"`
+	LoginExpiresSoon bool     `json:"login_expires_soon"`
 	Mode             string   `json:"mode"`
 	Topic            string   `json:"topic"`
 	UpdatedAt        string   `json:"updated_at"`

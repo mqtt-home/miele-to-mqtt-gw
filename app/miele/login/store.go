@@ -14,6 +14,8 @@ type storedToken struct {
 	RefreshToken string    `json:"refresh_token"`
 	ExpiresAt    time.Time `json:"expires_at"`
 	ExpiresIn    int       `json:"expires_in,omitempty"`
+	// RefreshExpiresAt is left out when the provider did not say.
+	RefreshExpiresAt time.Time `json:"refresh_expires_at,omitzero"`
 }
 
 // loadTokenFile returns nil without an error when there is no file yet.
@@ -38,6 +40,8 @@ func loadTokenFile(path string) (*Token, error) {
 		TokenType:    "Bearer",
 		ExpiresAt:    stored.ExpiresAt,
 		Lifetime:     time.Duration(stored.ExpiresIn) * time.Second,
+
+		RefreshExpiresAt: stored.RefreshExpiresAt,
 	}, nil
 }
 
@@ -49,6 +53,8 @@ func saveTokenFile(path string, t *Token) error {
 		RefreshToken: t.RefreshToken,
 		ExpiresAt:    t.ExpiresAt.UTC(),
 		ExpiresIn:    int(t.Lifetime / time.Second),
+
+		RefreshExpiresAt: t.RefreshExpiresAt.UTC(),
 	}, "", "  ")
 	if err != nil {
 		return err

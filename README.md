@@ -112,7 +112,7 @@ When `deduplicate` is set to `true`, no duplicate MQTT messages will be sent.
 
 # Bridge status
 
-The bridge maintains two status topics:
+The bridge maintains these status topics:
 
 ## Topic: `.../bridge/state`
 
@@ -129,6 +129,16 @@ The bridge maintains two status topics:
 | `connected`    | Miele API is connected (SSE healthy)                                              |
 | `disconnected` | Miele API is not connected (brief failure below backoff threshold)                |
 | `degraded`     | SSE has been failing but polling is still delivering device updates               |
+
+## Topic: `.../bridge/miele/next-login-required`
+
+When the login at Miele expires and you have to log in again (RFC 3339, UTC,
+for example `2027-11-21T21:33:12Z`). Empty when Miele does not say.
+
+## Topic: `.../bridge/miele/warning`
+
+A message when you have to act: the login expires soon, or a login is
+required. Empty otherwise.
 
 ### SSE failure backoff
 
@@ -259,6 +269,13 @@ restarts:
 - in a file of their own when the config file is read-only, for example in
   Kubernetes: `"token-file": "/data/token.json"` in the `miele` section, on a
   volume that survives restarts.
+
+The refresh token does not last forever either. When Miele says how long it is
+valid, the bridge publishes that time on
+`<topic>/bridge/miele/next-login-required`. From 14 days before
+(`"relogin-warning-days"` in the `miele` section) it also warns on
+`<topic>/bridge/miele/warning` and offers the login in the web UI. The bridge
+keeps working with the old login until you have completed the new one.
 
 If the tokens are lost or Miele revokes them, the web UI asks for the login
 again and `<topic>/bridge/miele` says `disconnected`.

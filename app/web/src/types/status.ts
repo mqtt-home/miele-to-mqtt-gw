@@ -30,6 +30,8 @@ export interface Status {
   cloud: string;
   login_required: boolean;
   miele_unavailable?: boolean;
+  login_expires_at?: string;
+  login_expires_soon?: boolean;
   mode: string;
   topic: string;
   updated_at: string;
